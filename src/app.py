@@ -21,7 +21,16 @@ from src.config import SAMPLES, SUPPORTED_CURRENCIES
 from src.extractor import render_document
 from src.ingest import Ledger
 from src.schemas import ExtractedInvoice, LineItem, ValidationResult
-from src.ui.views import details, empty, header, heading, highlight_qr, html, rules
+from src.ui.views import (
+    details,
+    empty,
+    header,
+    heading,
+    highlight_qr,
+    html,
+    rules,
+    theme,
+)
 
 st.set_page_config(page_title="FiscalGuard ZW", page_icon="🛡️", layout="wide")
 STRETCH = {"width": "stretch"}
@@ -39,7 +48,7 @@ invoices = {
 }
 queue = [i for i, r in records.items() if r["state"] == "FLAGGED"]
 times = session.setdefault("audit_times", [])
-header(rows, invoices, times)
+theme()
 if "flash" in session:
     st.toast(session.pop("flash"))
 
@@ -47,7 +56,7 @@ if "flash" in session:
 def audit(name: str, data: bytes, provider: str = "Offline") -> None:
     overlay = st.empty()
     overlay.markdown(
-        '<div class="scan">AI Document Scan · Checking invoice</div>',
+        '<div class="scan">Checking invoice</div>',
         unsafe_allow_html=True,
     )
     start = perf_counter()
@@ -103,7 +112,7 @@ def preview(id: int):
         l, t = (image.width - w) * x // 100, (image.height - h) * y // 100
         image = image.crop((l, t, l + w, t + h))
     st.image(
-        image,
+        ImageOps.colorize(ImageOps.grayscale(image), "#261E19", "#FCFBF7"),
         width="stretch",
         caption=f"Receipt · {invoices[id].invoice_number} · {invoices[id].currency} {invoices[id].total_amount:,.2f} · {records[id]['state']}",
     )
@@ -123,14 +132,39 @@ def review(id: int, edited: ExtractedInvoice | None) -> None:
     st.rerun()
 
 
-studio, triage, analytics = "Audit Studio", "Exception Triage", "Tax Ledger & Analytics"
-tab = st.radio(
-    "Workspace",
-    [studio, triage, analytics],
-    horizontal=True,
-    label_visibility="collapsed",
-    key="workspace_nav",
-)
+studio, triage, analytics = "Audit Studio", "Exception Triage", "Treasury Ledger"
+with st.container(key="nav"):
+    brand, nav, pilot = st.columns([2, 6, 2], vertical_alignment="center")
+    with brand:
+        html('<div class="brand">FISCALGUARD ZW</div>')
+    with pilot:
+        html('<span class="pilot">Pilot prototype</span>')
+    tab = nav.radio(
+        "Workspace",
+        [studio, triage, analytics],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="workspace_nav",
+        width="stretch",
+    )
+if tab == studio:
+    header(
+        "Live invoice studio",
+        1,
+        "Check supplier details, fiscal codes and VAT before posting. Upload one invoice or explore a Zimbabwean sample.",
+    )
+elif tab == triage:
+    header(
+        "Exception triage",
+        2,
+        f"{len(queue)} awaiting review. Compare each flagged field with the source receipt before approving or rejecting the invoice.",
+    )
+else:
+    header(
+        "Treasury ledger & export",
+        3,
+        "Review VAT exposure by currency and export approved transactions for your accounting records.",
+    )
 if tab == studio:
     left, right = st.columns([5, 7], gap="medium")
     with left, st.container(key="panelUpload"):
@@ -154,7 +188,7 @@ if tab == studio:
         if provider != "Offline":
             st.caption(f"Rendered page shared with {provider} for extraction.")
         if st.button(
-            "Scan invoice", type="primary", disabled=file is None, width="stretch"
+            "Audit invoice", type="primary", disabled=file is None, width="stretch"
         ):
             audit(file.name, file.getvalue(), provider)
         html(
@@ -187,8 +221,7 @@ if tab == studio:
         id = session.get("selected")
         if id not in records:
             heading(
-                "Digital Compliance Passport",
-                True,
+                "ZIMRA Compliance Dossier",
                 '<span class="tag">Awaiting scan</span>',
             )
             empty()
@@ -197,8 +230,7 @@ if tab == studio:
             inv = invoices[id]
             tone = "bad" if row["state"] in ("FLAGGED", "REJECTED") else "good"
             heading(
-                "Digital Compliance Passport",
-                True,
+                "ZIMRA Compliance Dossier",
                 f'<span class="tag {tone}">{row["state"].replace("_", " ")}</span>',
             )
             heading(inv.supplier_name or "Unknown supplier")
@@ -211,9 +243,8 @@ if tab == studio:
             ):
                 preview(id)
 elif tab == triage:
-    heading(f"Exception triage · {len(queue)} open", True)
     if not queue:
-        st.success("No invoices waiting for review.")
+        html('<div class="rule good">No invoices waiting for review.</div>')
     else:
         id = st.selectbox(
             "Review a flagged document",
@@ -287,7 +318,6 @@ elif tab == triage:
                         "Complete each item and check numeric fields and tax categories."
                     )
 else:
-    heading("Tax ledger & analytics", True)
     search = st.text_input("Search by supplier, invoice, TIN or filename")
     currency = st.radio("Currency", ["All"] + SUPPORTED_CURRENCIES, horizontal=True)
     data = []
@@ -346,11 +376,12 @@ else:
                     names="category",
                     hole=0.7,
                     color="category",
-                    color_discrete_map={"Approved": "#008562", "At risk": "#EF4444"},
+                    color_discrete_map={"Approved": "#261E19", "At risk": "#B49A7F"},
                     height=310,
                 ).update_layout(
                     title="Invoice mix",
                     font_family="Plus Jakarta Sans",
+                    font_color="#261E19",
                     paper_bgcolor="rgba(0,0,0,0)",
                     margin={"t": 50, "b": 30, "l": 10, "r": 10},
                     legend_orientation="h",
@@ -365,7 +396,7 @@ else:
                     y="vat_amount",
                     color="category",
                     barmode="group",
-                    color_discrete_map={"Approved": "#008562", "At risk": "#EF4444"},
+                    color_discrete_map={"Approved": "#261E19", "At risk": "#B49A7F"},
                     labels={
                         "vat_amount": "Input VAT",
                         "currency": "Currency",
@@ -375,12 +406,13 @@ else:
                 )
                 .update_layout(
                     font_family="Plus Jakarta Sans",
+                    font_color="#261E19",
                     paper_bgcolor="rgba(0,0,0,0)",
                     plot_bgcolor="rgba(0,0,0,0)",
                     margin={"t": 20, "b": 20},
                     bargap=0.6,
                 )
-                .update_yaxes(gridcolor="#e2e8f0", tickfont_family="JetBrains Mono"),
+                .update_yaxes(gridcolor="#DFD7C8", tickfont_family="JetBrains Mono"),
                 theme=None,
                 **STRETCH,
             )
@@ -408,7 +440,9 @@ else:
                 "text/csv",
             )
     else:
-        st.info("No matching invoices yet.")
+        html('<div class="rule good">No matching invoices yet.</div>')
 st.caption(
-    "Local screening only · No live ZIMRA verification. Latency measures new scans this session."
+    f"{len(rows)} audited · {len(queue)} open · "
+    + (f"{sum(times) / len(times):.2f} s average this session · " if times else "")
+    + "Local screening only · No live ZIMRA verification."
 )

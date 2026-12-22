@@ -35,7 +35,7 @@ def test_clerk_workflow(tmp_path, monkeypatch):
     assert any("MATH_MISMATCH" in x.value for x in app.markdown)
     press("Reject Supplier Invoice")
     assert "REJECTED" in app.toast[0].value
-    navigate("Tax Ledger & Analytics")
+    navigate("Treasury Ledger")
     assert app.get("download_button") and app.get("plotly_chart")
     app.radio[1].set_value("ZiG").run()
     assert not app.exception and not app.get("plotly_chart")
@@ -64,7 +64,7 @@ def test_posting_excludes_samples_and_handles_blank_receipt(tmp_path, monkeypatc
     assert not app.exception and app.slider
     app.radio[0].set_value("Audit Studio").run()
     app.button[1].click().run()
-    app.radio[0].set_value("Tax Ledger & Analytics").run()
+    app.radio[0].set_value("Treasury Ledger").run()
     assert not app.exception and app.get("plotly_chart")
     next(c for c in app.checkbox if c.label.startswith("Posting only")).check().run()
     assert not app.exception and not app.get("plotly_chart")
