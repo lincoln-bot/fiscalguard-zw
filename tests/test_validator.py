@@ -1,0 +1,171 @@
+import sys
+from io import BytesIO
+from unittest.mock import patch
+
+import pytest
+from PIL import Image
+from pydantic import ValidationError
+
+from src.config import REQUIRED_FDMS_FIELDS, SAMPLES
+from src.extractor import decode_qr, extract_invoice, offline, render_document
+from src.ingest import Ledger, file_hash
+from src.schemas import ExtractedInvoice
+from src.validator import validate_invoice
+
+
+@pytest.fixture
+def valid():
+    return extract_invoice((SAMPLES / "01-USD-valid.pdf").read_bytes())
+
+
+@pytest.mark.parametrize("field", REQUIRED_FDMS_FIELDS)
+def test_missing(valid, field):
+    setattr(valid, field, None)
+    result = validate_invoice(valid)
+    assert (
+        result.status == "FLAGGED"
+        and field.replace("_", " ") in result.failure_reasons[0]
+    )
+
+
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [
+        ("supplier_tin", "123456789X", "supplier tin"),
+        ("device_id", "ABC", "device id"),
+        ("verification_code", "G" * 16, "verification code"),
+        ("receipt_counter", -1, "receipt counter"),
+        ("fiscal_day", 0, "fiscal day"),
+        ("currency", "ZAR", "currency"),
+        ("confidence_score", 0.849, "confidence"),
+        ("line_items", [], "line items"),
+        ("invoice_number", "", "invoice number"),
+        ("invoice_date", "2025-02-29", "date"),
+        ("subtotal", 99, "Subtotal"),
+        ("vat_amount", 0, "VAT"),
+        ("total_amount", 90, "Grand total"),
+    ],
+)
+def test_failure(valid, field, value, reason):
+    setattr(valid, field, value)
+    result = validate_invoice(valid)
+    assert result.status == "FLAGGED" and reason in " ".join(result.failure_reasons)
+
+
+@pytest.mark.parametrize("currency", ["USD", "ZiG"])
+def test_thresholds(valid, currency):
+    valid.currency = currency
+    valid.confidence_score = 0.85
+    valid.total_amount = 47.17
+    assert validate_invoice(valid).status == "APPROVED"
+    valid.total_amount = 47.18
+    result = validate_invoice(valid)
+    assert result.status == "FLAGGED" and result.math_discrepancy == 0.03
+
+
+@pytest.mark.parametrize("tax", ["zero", "exempt"])
+def test_mixed_tax(valid, tax):
+    valid.line_items[0].tax = tax
+    assert validate_invoice(valid).status == "FLAGGED"
+    valid.vat_amount = 0.75
+    valid.total_amount = 41.75
+    assert validate_invoice(valid).status == "APPROVED"
+    valid.line_items[0].quantity = 2
+    assert "Line 1" in validate_invoice(valid).failure_reasons[0]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"total_amount": "3.14"},
+        {"subtotal": -1},
+        {"confidence_score": 1.01},
+        {"vat_amount": float("nan")},
+        {"extra": 1},
+    ],
+)
+def test_strict_types(valid, changes):
+    with pytest.raises(ValidationError):
+        ExtractedInvoice.model_validate(valid.model_dump() | changes)
+
+
+def test_duplicates_and_approval(tmp_path):
+    db = Ledger(tmp_path / "db")
+    data = (SAMPLES / "09-USD-missing-device.pdf").read_bytes()
+    id, duplicate = db.audit("original", data)
+    assert not duplicate and len(file_hash(data)) == 64
+    with patch("src.ingest.extract_invoice") as mock:
+        assert db.audit("renamed", data) == (id, True)
+        mock.assert_not_called()
+    (row,) = db.rows()
+    assert db.source(id) == data and row["digest"] == file_hash(data)
+    inv = ExtractedInvoice.model_validate_json(row["extracted"])
+    assert db.review(id, 0, inv) == "FLAGGED"
+    with pytest.raises(ValueError):
+        db.review(id, 0, None)
+    inv.device_id = "1234"
+    assert db.review(id, 1, inv) == "MANUALLY_APPROVED"
+    assert Ledger(tmp_path / "db", "other").rows() == []
+    with db.connect() as conn:
+        assert [
+            r[0] for r in conn.execute("SELECT state FROM history ORDER BY event")
+        ] == ["PENDING", "EXTRACTED", "FLAGGED", "FLAGGED", "MANUALLY_APPROVED"]
+
+
+def test_rejection(tmp_path):
+    db = Ledger(tmp_path / "db")
+    id, _ = db.audit("test", (SAMPLES / "12-ZiG-blurry.png").read_bytes())
+    assert db.review(id, 0, None) == "REJECTED"
+    with pytest.raises(ValueError):
+        db.review(id, 1, None)
+
+
+def test_no_zbar(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pyzbar.pyzbar", None)
+    with pytest.warns(RuntimeWarning, match="libzbar0"):
+        assert decode_qr(Image.new("RGB", (40, 40))) is None
+
+
+def test_unknown_qr_and_ocr(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    buf = BytesIO()
+    render_document((SAMPLES / "01-USD-valid.pdf").read_bytes()).save(buf, "PNG")
+    with patch(
+        "pytesseract.image_to_string",
+        return_value="TIN: 1234567890\nVAT: 1.50\nTotal: USD 11.50\nTape 2 5.00 10.00",
+    ):
+        inv = extract_invoice(buf.getvalue(), "OpenAI")
+        assert (
+            inv.qr_payload_raw and inv.vat_amount == 1.50 and inv.total_amount == 11.50
+        )
+        assert inv.line_items[0].total == 10 and inv.supplier_tin == "1234567890"
+        assert validate_invoice(inv).status == "FLAGGED"
+    assert validate_invoice(offline("")).status == "FLAGGED"
+
+
+def test_mock_providers(valid, monkeypatch):
+    buf = BytesIO()
+    Image.new("RGB", (100, 100)).save(buf, "PNG")
+    monkeypatch.setenv("GEMINI_API_KEY", "mock")
+    monkeypatch.setenv("OPENAI_API_KEY", "mock")
+    with patch("google.genai.Client") as client:
+        call = client.return_value.__enter__.return_value.models.generate_content
+        call.return_value.text = valid.model_dump_json()
+        result = extract_invoice(buf.getvalue(), "Gemini")
+        assert (
+            result.invoice_number == valid.invoice_number
+            and result.qr_payload_raw is None
+        )
+        call.assert_called_once()
+    with patch("openai.OpenAI") as client:
+        call = client.return_value.__enter__.return_value.responses.parse
+        call.return_value.output_parsed = valid
+        assert extract_invoice(buf.getvalue(), "OpenAI").currency == "USD"
+        call.assert_called_once()
+
+
+def test_invalid_input():
+    with pytest.raises(ValueError):
+        render_document(b"")
+    with pytest.raises(OSError):
+        render_document(b"unreadable")
