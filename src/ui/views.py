@@ -26,9 +26,13 @@ def heading(title: str, badge: str = "") -> None:
     html(f'<div class="row"><div class="title">{escape(title)}</div>{badge}</div>')
 
 
-def empty():
+def empty() -> None:
     html(
-        """<div class="empty"><div class="folio"><div class="paper"><b>FG &nbsp; / &nbsp; ZW</b><hr><div class="strokes"></div><div class="stamp">ZW</div></div></div><div class="hint">Dossier &nbsp; / &nbsp; 00</div><strong>Awaiting an invoice</strong><div class="sub">Your receipt, fiscal identifiers and VAT checks will appear here after an audit.</div></div>"""
+        '<div class="empty">'
+        '<div class="reticle" aria-hidden="true"><span></span></div>'
+        '<div class="readout" role="status">SYSTEM READY · AWAITING FISCAL PAYLOAD</div>'
+        '<div class="sub">Upload an invoice or choose a sample to review fiscal identifiers, line items and VAT.</div>'
+        "</div>"
     )
 
 

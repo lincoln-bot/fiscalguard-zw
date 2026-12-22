@@ -168,6 +168,12 @@ def review(id: int, edited: ExtractedInvoice | None) -> None:
     st.rerun()
 
 
+def queue_sample() -> None:
+    # Clear the picker so a later rerun cannot resubmit the same sample.
+    session.pending_sample = session.sample_picker
+    session.sample_picker = None
+
+
 studio, triage, analytics = "Audit Studio", "Exception Triage", "Treasury Ledger"
 with st.container(key="scenery"):
     with st.container(key="nav"):
@@ -228,39 +234,48 @@ if tab == studio:
             "Audit invoice", type="primary", disabled=file is None, width="stretch"
         ):
             audit(file.name, file.getvalue(), provider)
-        html(
-            '<div class="row"><b>Try a sample invoice</b><span class="hint">12 examples</span></div>'
+        samples = {
+            "Hardware · USD": "01-USD-valid.pdf",
+            "Pharmacy · ZiG": "02-ZiG-exempt.png",
+            "Telecom · USD": "03-USD-valid.pdf",
+            "Fuel · ZiG": "04-ZiG-valid.png",
+            "Zero-rated goods · USD": "05-USD-zero.pdf",
+            "Stationery · ZiG": "06-ZiG-valid.png",
+            "VAT discrepancy · USD": "07-USD-vat-error.pdf",
+            "Total mismatch · ZiG": "08-ZiG-total-error.png",
+            "Missing device · USD": "09-USD-missing-device.pdf",
+            "Missing code · ZiG": "10-ZiG-missing-code.png",
+            "Subtotal mismatch · USD": "11-USD-subtotal-error.pdf",
+            "Blurry receipt · ZiG": "12-ZiG-blurry.png",
+        }
+        st.selectbox(
+            "Sample invoices",
+            list(samples),
+            index=None,
+            placeholder="Choose a sample invoice (12)",
+            label_visibility="collapsed",
+            key="sample_picker",
+            on_change=queue_sample,
         )
-        labels = [
-            "Hardware · USD",
-            "Pharmacy · ZiG",
-            "Telecom · USD",
-            "Fuel · ZiG",
-            "Zero-rated",
-            "Stationery",
-            "VAT error",
-            "Total error",
-            "Missing device",
-            "Missing code",
-            "Subtotal error",
-            "Blurry receipt",
-        ]
-        with st.container(key="pills", horizontal=True, gap="xsmall"):
-            for label, path in zip(
-                labels, sorted(SAMPLES.glob("[0-9][0-9]-*")), strict=True
+        selected = session.pop("pending_sample", None)
+        with st.container(key="quickTests", horizontal=True, gap="xsmall"):
+            for label, example in (
+                ("Valid USD", "Hardware · USD"),
+                ("VAT Discrepancy", "VAT discrepancy · USD"),
+                ("Un-fiscalised", "Missing device · USD"),
             ):
-                if st.button(label, key=path.name):
-                    audit(path.name, path.read_bytes())
+                if st.button(label):
+                    selected = example
+        if selected:
+            path = SAMPLES / samples[selected]
+            audit(path.name, path.read_bytes())
         st.caption(
-            "Offline samples · Single page up to 12 MiB. Originals are stored in SQLite."
+            "Samples run offline. Upload one page up to 12 MiB. Originals are stored in SQLite."
         )
     with right, st.container(key="panelPassport"):
         id = session.get("selected")
         if id not in records:
-            heading(
-                "ZIMRA Compliance Dossier",
-                '<span class="tag">Awaiting scan</span>',
-            )
+            heading("ZIMRA Compliance Dossier")
             empty()
         else:
             row = records[id]

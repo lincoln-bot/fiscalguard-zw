@@ -1,6 +1,10 @@
-:root{--ink:#261E19;--paper:#F7F3EB;--card:#FCFBF7;--line:#DFD7C8;--stone:#8C7A6B;--mono:"JetBrains Mono",monospace;--ease:cubic-bezier(.22,1,.36,1)}
+:root{--ink:#261E19;--paper:#F7F3EB;--card:#FCFBF7;--line:rgba(38,30,25,.09);--stone:#8C7A6B;--mono:"JetBrains Mono",monospace;--ease:cubic-bezier(.22,1,.36,1)}
 #MainMenu,footer,header[data-testid=stHeader],[data-testid=stToolbar]{display:none}
 .stApp,.stApp p,.stApp input,.stApp button,.stApp [data-baseweb=select]{font-family:"Plus Jakarta Sans",sans-serif}
+*,*::before,*::after{
+ -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
+ text-rendering:optimizeLegibility;font-variant-numeric:tabular-nums;
+}
 .stApp{color:var(--ink);background:var(--paper)}
 .block-container{max-width:none;overflow:clip;padding:0 max(4%,50% - 736px) 55px}
 .brand{font-size:17px;letter-spacing:-.05em;font-weight:800;white-space:nowrap}
@@ -20,11 +24,11 @@
  z-index:0;pointer-events:none;
 }
 .stApp::before{
- background-position:73% center;background-size:cover;background-repeat:no-repeat;
+ filter:contrast(1.06) saturate(.92);background-position:73% center;background-size:cover;background-repeat:no-repeat;
  transform-origin:73% top;animation:slowDrift 22s ease-in-out infinite alternate;
 }
 .stApp::after{
- background:linear-gradient(180deg,rgba(247,243,235,.25) 0%,rgba(247,243,235,.72) 42%,rgba(247,243,235,.88) 100%);
+ background:linear-gradient(180deg,rgba(247,243,235,.26) 0%,rgba(247,243,235,.44) 42%,rgba(247,243,235,.63) 100%);
 }
 .stMain{position:relative;z-index:1}
 @keyframes slowDrift{from{transform:scale(1)}to{transform:scale(1.05)}}
@@ -35,10 +39,10 @@
 .st-key-nav .stRadio label p{font-weight:600}
 .st-key-nav .pilot{border:1px solid #261e1959;border-radius:999px;padding:6px 13px;background:#fcfbf736}
 .scope,.chapter,[class*=st-key-panel],.stApp [data-testid=stFileUploaderDropzone]{
- background:rgba(252,251,247,.76);
- -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
- border:1px solid rgba(38,30,25,.14);
- box-shadow:0 12px 32px rgba(38,30,25,.06);
+ background:rgba(255,254,251,.86);
+ -webkit-backdrop-filter:blur(24px) saturate(140%);backdrop-filter:blur(24px) saturate(140%);
+ border:1px solid var(--line);
+ box-shadow:0 20px 48px -12px rgba(24,19,16,.08),0 4px 12px -2px rgba(24,19,16,.04);
  transition:transform .35s var(--ease),border-color .35s,box-shadow .35s;
 }
 @media(hover:hover) and (prefers-reduced-motion:no-preference){
@@ -52,7 +56,7 @@
 .scope b{font:600 clamp(22px,2.25vw,38px) "Plus Jakarta Sans";letter-spacing:-.04em;display:block;margin-bottom:4px}
 .chapter,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .chapter{padding:clamp(16px,2vw,32px);align-items:center;margin:16px 0 22px}
-.display,.title,.empty strong{font-weight:650;letter-spacing:-.035em;line-height:1.14}
+.display,.title{font-weight:650;letter-spacing:-.04em;line-height:1.14}
 .display{font-size:clamp(27px,3vw,48px);margin-top:10px}
 .intro,.sub{font-size:14px;color:#62554a;line-height:1.65;max-width:440px}
 .title{font-size:22px;overflow-wrap:anywhere}
@@ -62,25 +66,42 @@
 .stApp button[kind]:hover{background:#EFE9DD;border-color:var(--stone);color:var(--ink)}
 .stApp button[kind*=rimary],.stApp [data-testid=stDownloadButton] button{color:var(--paper);background:var(--ink);border-color:var(--ink);display:flex;justify-content:space-between;padding:0 0 0 18px;min-height:44px}
 .stApp button[kind*=rimary]:after,.stApp [data-testid=stDownloadButton] button:after{content:"»";font:20px var(--mono);border-left:1px solid #8C7A6B;line-height:42px;width:44px;margin-left:16px}
-.stApp button[kind*=rimary]:hover,.stApp [data-testid=stDownloadButton] button:hover{background:#574133}
+.stApp button[kind*=rimary]:hover,.stApp [data-testid=stDownloadButton] button:hover{background:#574133;color:var(--paper)}
+.st-key-panelUpload button[kind=primary]{
+ height:44px;background:linear-gradient(110deg,#261E19,#362B24);border:0;
+}
+.st-key-panelUpload button[kind=primary] p{font:600 13px "Plus Jakarta Sans",sans-serif;letter-spacing:.08em}
+.st-key-panelUpload button[kind=primary]:enabled:hover{box-shadow:0 7px 18px -6px #261e1955;color:var(--paper)}
+.st-key-quickTests button[kind]{
+ min-height:30px;padding:5px 12px;background:#261e1909;border:0;border-radius:999px;
+}
+.st-key-quickTests button[kind] p{font:600 12px "Plus Jakarta Sans",sans-serif;letter-spacing:0;text-transform:none}
+.st-key-quickTests button[kind]:hover{background:#261e1915}
 .stApp button[kind]:disabled{opacity:1;cursor:not-allowed}
 .stApp [data-testid=stFileUploaderDropzone]{border-radius:2px;display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:150px;gap:8px;transition:.3s}
-.stApp [data-testid=stFileUploaderDropzone]:hover{background:#EFE9DD;border-color:var(--ink)}
+.stApp [data-testid=stFileUploaderDropzone]:hover{background:#fffcf8;border-color:rgba(38,30,25,.16)}
 .stApp [data-testid=stFileUploaderDropzone]>span{position:static;align-self:center;margin:0}
 .stApp [data-testid=stFileUploaderDropzone]::before{content:"Drop an invoice here";font-weight:600;font-size:15px}
 .stApp [data-testid=stFileUploaderDropzoneInstructions]{margin:0;flex:none;width:auto}
-.st-key-pills button[kind]{padding:6px 10px;min-height:33px}
-.st-key-pills button[kind] p{letter-spacing:.015em;font-size:11px}
-.st-key-pills button[kind]:hover{color:var(--paper);background:var(--ink)}
 .stApp [data-testid=stForm]{padding:0;border:0}
 .stApp [data-baseweb=input],.stApp [data-baseweb=select]>div,.stApp [data-testid=stExpander] details,.stApp [data-testid=stCode] pre{border-radius:2px;border:1px solid var(--line);background:var(--paper)}
 .stApp input,.mono,.lines,.stApp code{font:500 13px var(--mono);overflow-wrap:anywhere}
-.empty{background:#efe9dd70;min-height:395px;display:grid;place-content:center;justify-items:center;text-align:center;padding:30px 12px;gap:12px;border:1px solid var(--line)}
-.empty strong{font-size:26px}.empty .sub{max-width:300px}
-.folio{display:grid;place-items:center;position:relative;width:206px;height:178px;margin-bottom:8px;background:linear-gradient(90deg,transparent 19%,#cbbfae 19.4%,transparent 19.8%,transparent 80%,#cbbfae 80.4%,transparent 80.8%),linear-gradient(transparent 8%,#cbbfae 8.4%,transparent 8.8%,transparent 91%,#cbbfae 91.4%,transparent 91.8%)}
-.paper{width:110px;height:138px;border:1px solid #887666;background:var(--card);padding:12px;font:11px var(--mono);text-align:left;transform:rotate(-9deg);box-shadow:6px 6px #d9cbbb}
-.paper hr{margin:8px 0;border-color:#8c7a6b}.strokes{height:47px;background:repeating-linear-gradient(#b6a590 0 1px,transparent 1px 9px)}
-.stamp{width:46px;height:46px;border:3px double var(--stone);border-radius:50%;text-align:center;line-height:40px;transform:rotate(26deg);position:absolute;right:-8px;bottom:4px;background:#efe9dd}
+.empty{
+ min-height:390px;display:grid;justify-items:center;align-content:center;
+ text-align:center;gap:18px;border-top:1px solid var(--line);
+}
+.reticle{
+ position:relative;width:160px;height:160px;display:grid;place-items:center;margin-bottom:12px;
+ background:linear-gradient(#8c7a6b55,#8c7a6b55) center/1px 100% no-repeat,
+ linear-gradient(#8c7a6b55,#8c7a6b55) center/100% 1px no-repeat;
+}
+.reticle::before,.reticle::after,.reticle span{
+ content:"";position:absolute;inset:12px;border:1px solid #8c7a6b52;border-radius:50%;
+}
+.reticle::after{inset:29px;border-color:#8c7a6b99}
+.reticle span{inset:54px;border-color:#8c7a6b;background:radial-gradient(circle,#362b24 3px,transparent 4px)}
+.readout{font:500 .7rem var(--mono);letter-spacing:.105em;color:#493a30}
+.empty .sub{max-width:335px}
 .good{background:#EFE9DD;color:#261E19;border:1px solid #8C7A6B}.bad{background:#F9EBE8;color:#8F2D1E;border:1px solid #D99B90}
 .rule{padding:10px 13px;font-size:13px;animation:rise .52s var(--ease) both}
 .lines{width:100%;font-size:12px}.lines td,.lines th{padding:10px 4px;border:0;border-bottom:1px solid var(--line);text-align:right}.lines tr>:first-child{text-align:left}
@@ -93,17 +114,20 @@
 @media(prefers-reduced-motion:reduce){.stApp *,.scan:after,.stApp::before{animation:none!important;transition:none!important}}
 .row{padding-bottom:14px}
 .st-key-nav .stRadio [role=radiogroup]{width:100%;justify-content:center}
-.st-key-pills[data-testid=stHorizontalBlock]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
-.st-key-pills [data-testid=stElementContainer],.st-key-pills .stButton,.st-key-pills button[kind]{width:100%}
-.st-key-pills button[kind]{height:100%;padding:8px 3px}
-.st-key-pills button[kind] p{font-size:clamp(10px,.78vw,12px)}
 @media(max-width:760px){
 .st-key-nav .stRadio [role=radiogroup]{justify-content:space-between;gap:4px}
 .st-key-nav .stRadio label p{font-size:clamp(8px,2.45vw,11px)}
 .st-key-nav{padding:6px 0}.stApp::before{background-position:78% center}
-.st-key-pills[data-testid=stHorizontalBlock]{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(min-width:761px) and (max-width:1050px){
  .st-key-nav .pilot{white-space:nowrap;font-size:10px;padding:6px 9px}
  .st-key-nav .brand{font-size:15px}
+}
+.stApp .stSelectbox .react-aria-ComboBox [role=group],
+.stApp .stTextInput [role=group],.stApp .stNumberInput [role=group]{
+ border:1px solid var(--line);background:rgba(255,254,251,.86);border-radius:5px;
+}
+.stApp .stSelectbox [role=group]:focus-within,
+.stApp .stTextInput [role=group]:focus-within,.stApp .stNumberInput [role=group]:focus-within{
+ outline:1px solid var(--stone);outline-offset:1px;
 }
