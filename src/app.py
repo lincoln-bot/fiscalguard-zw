@@ -30,7 +30,6 @@ from src.ui.views import (
     highlight_qr,
     html,
     rules,
-    theme,
 )
 
 st.set_page_config(page_title="FiscalGuard ZW", page_icon="🛡️", layout="wide")
@@ -52,13 +51,40 @@ times = session.setdefault("audit_times", [])
 
 
 @st.cache_data(show_spinner=False)
-def hero_background(path: Path, modified: int) -> str:
-    """Cache the local panorama until the asset changes."""
-    return base64.b64encode(path.read_bytes()).decode("ascii")
+def hero_background(filename: str, modified_ns: int) -> str:
+    """Use primitive cache keys and invalidate on file changes."""
+    path = Path(filename)
+    mime = "image/png" if path.suffix == ".png" else "image/jpeg"
+    data = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{data}"
 
 
-hero = Path(ROOT) / "assets" / "hero_bg.jpg"
-theme(hero_background(hero, hero.stat().st_mtime_ns))
+def theme() -> None:
+    """Keep startup helpers together across Streamlit script reloads."""
+    ui = Path(__file__).parent / "ui"
+    css = (ui / "style.css").read_text()
+    for family in ["Plus Jakarta Sans", "JetBrains Mono"]:
+        data = base64.b64encode(
+            (ui / (family.lower().replace(" ", "-") + ".woff2")).read_bytes()
+        ).decode()
+        css += f'@font-face{{font-family:"{family}";src:url(data:font/woff2;base64,{data});font-weight:100 800;font-display:swap}}'
+
+    for name in ("hero_bg.jpg", "hero_bg.png"):
+        hero = Path(ROOT) / "assets" / name
+        try:
+            image = hero_background(str(hero), hero.stat().st_mtime_ns)
+        except OSError:
+            continue
+        css += f".st-key-scenery::before{{background-image:url({image})}}"
+        break
+    else:
+        logging.getLogger(__name__).warning(
+            "No readable hero image. Using the base theme."
+        )
+    html(f"<style>{css}</style>")
+
+
+theme()
 if "flash" in session:
     st.toast(session.pop("flash"))
 

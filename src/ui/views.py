@@ -1,30 +1,13 @@
-import base64
 from html import escape
-from pathlib import Path
 
 import streamlit as st
 
 from src.config import STANDARD_VAT_RATE, SUPPORTED_CURRENCIES
 from src.schemas import ValidationResult
 
-HERE = Path(__file__).parent
-
 
 def html(body: str):
     st.markdown(body, unsafe_allow_html=True)
-
-
-def theme(hero: str) -> None:
-    css = (HERE / "style.css").read_text()
-    for family in ["Plus Jakarta Sans", "JetBrains Mono"]:
-        data = base64.b64encode(
-            (HERE / (family.lower().replace(" ", "-") + ".woff2")).read_bytes()
-        ).decode()
-        css += f'@font-face{{font-family:"{family}";src:url(data:font/woff2;base64,{data});font-weight:100 800;font-display:swap}}'
-
-    html(
-        f"<style>{css}.st-key-scenery::before{{background-image:url(data:image/jpeg;base64,{hero})}}</style>"
-    )
 
 
 def header(section: str, number: int, summary: str):
