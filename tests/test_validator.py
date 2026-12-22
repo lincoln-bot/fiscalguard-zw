@@ -221,8 +221,8 @@ def test_gemini_fallback_and_nullable_schema(monkeypatch):
         ]
         assert extract_invoice(photo.getvalue(), "Gemini") == invoice
     assert [call.args[1] for call in request.call_args_list] == [
+        "models/gemini-3.8-flash:generateContent",
         "models/gemini-2.5-flash:generateContent",
-        "models/gemini-2.0-flash:generateContent",
     ]
     schema = request.call_args.args[2]["generationConfig"]["responseSchema"]
     assert schema["properties"]["device_id"]["nullable"]
