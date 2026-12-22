@@ -14,7 +14,7 @@ def html(body: str):
     st.markdown(body, unsafe_allow_html=True)
 
 
-def theme():
+def theme(hero: str) -> None:
     css = (HERE / "style.css").read_text()
     for family in ["Plus Jakarta Sans", "JetBrains Mono"]:
         data = base64.b64encode(
@@ -22,9 +22,8 @@ def theme():
         ).decode()
         css += f'@font-face{{font-family:"{family}";src:url(data:font/woff2;base64,{data});font-weight:100 800;font-display:swap}}'
 
-    art = base64.b64encode((HERE / "facade.svg").read_bytes()).decode()
     html(
-        f"<style>{css}.mast{{background-image:url(data:image/svg+xml;base64,{art})}}</style>"
+        f"<style>{css}.st-key-scenery::before{{background-image:url(data:image/jpeg;base64,{hero})}}</style>"
     )
 
 

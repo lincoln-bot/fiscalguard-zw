@@ -5,6 +5,7 @@ ROOT = str(Path(__file__).resolve().parents[1])
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+import base64
 import logging
 import os
 import uuid
@@ -48,7 +49,16 @@ invoices = {
 }
 queue = [i for i, r in records.items() if r["state"] == "FLAGGED"]
 times = session.setdefault("audit_times", [])
-theme()
+
+
+@st.cache_data(show_spinner=False)
+def hero_background(path: Path, modified: int) -> str:
+    """Cache the local panorama until the asset changes."""
+    return base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+hero = Path(ROOT) / "assets" / "hero_bg.jpg"
+theme(hero_background(hero, hero.stat().st_mtime_ns))
 if "flash" in session:
     st.toast(session.pop("flash"))
 
@@ -133,38 +143,39 @@ def review(id: int, edited: ExtractedInvoice | None) -> None:
 
 
 studio, triage, analytics = "Audit Studio", "Exception Triage", "Treasury Ledger"
-with st.container(key="nav"):
-    brand, nav, pilot = st.columns([2, 6, 2], vertical_alignment="center")
-    with brand:
-        html('<div class="brand">FISCALGUARD ZW</div>')
-    with pilot:
-        html('<span class="pilot">Pilot prototype</span>')
-    tab = nav.radio(
-        "Workspace",
-        [studio, triage, analytics],
-        horizontal=True,
-        label_visibility="collapsed",
-        key="workspace_nav",
-        width="stretch",
-    )
-if tab == studio:
-    header(
-        "Live invoice studio",
-        1,
-        "Check supplier details, fiscal codes and VAT before posting. Upload one invoice or explore a Zimbabwean sample.",
-    )
-elif tab == triage:
-    header(
-        "Exception triage",
-        2,
-        f"{len(queue)} awaiting review. Compare each flagged field with the source receipt before approving or rejecting the invoice.",
-    )
-else:
-    header(
-        "Treasury ledger & export",
-        3,
-        "Review VAT exposure by currency and export approved transactions for your accounting records.",
-    )
+with st.container(key="scenery"):
+    with st.container(key="nav"):
+        brand, nav, pilot = st.columns([2, 6, 2], vertical_alignment="center")
+        with brand:
+            html('<div class="brand">FISCALGUARD ZW</div>')
+        with pilot:
+            html('<span class="pilot">Pilot prototype</span>')
+        tab = nav.radio(
+            "Workspace",
+            [studio, triage, analytics],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="workspace_nav",
+            width="stretch",
+        )
+    if tab == studio:
+        header(
+            "Live invoice studio",
+            1,
+            "Check supplier details, fiscal codes and VAT before posting. Upload one invoice or explore a Zimbabwean sample.",
+        )
+    elif tab == triage:
+        header(
+            "Exception triage",
+            2,
+            f"{len(queue)} awaiting review. Compare each flagged field with the source receipt before approving or rejecting the invoice.",
+        )
+    else:
+        header(
+            "Treasury ledger & export",
+            3,
+            "Review VAT exposure by currency and export approved transactions for your accounting records.",
+        )
 if tab == studio:
     left, right = st.columns([5, 7], gap="medium")
     with left, st.container(key="panelUpload"):

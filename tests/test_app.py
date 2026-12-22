@@ -69,3 +69,20 @@ def test_posting_excludes_samples_and_handles_blank_receipt(tmp_path, monkeypatc
     next(c for c in app.checkbox if c.label.startswith("Posting only")).check().run()
     assert not app.exception and not app.get("plotly_chart")
     assert app.dataframe[-1].value.empty
+
+
+def test_local_hero(tmp_path, monkeypatch):
+    import base64
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("FISCALGUARD_DB", str(tmp_path / "audit.db"))
+    monkeypatch.chdir(tmp_path)
+    app = AppTest.from_file(str(root / "src/app.py"), default_timeout=15).run()
+    assert not app.exception
+    css = next(m.value for m in app.markdown if "data:image/jpeg;base64," in m.value)
+    encoded = css.split("data:image/jpeg;base64,", 1)[1].split(")", 1)[0]
+    assert (
+        base64.b64decode(encoded, validate=True)
+        == (root / "assets/hero_bg.jpg").read_bytes()
+    )
+    assert "prefers-reduced-motion:reduce" in css
