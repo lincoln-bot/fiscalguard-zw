@@ -69,13 +69,13 @@ def theme() -> None:
         ).decode()
         css += f'@font-face{{font-family:"{family}";src:url(data:font/woff2;base64,{data});font-weight:100 800;font-display:swap}}'
 
-    for name in ("hero_bg.jpg", "hero_bg.png"):
+    for name in ("hero_bg.png", "hero_bg.jpg"):
         hero = Path(ROOT) / "assets" / name
         try:
             image = hero_background(str(hero), hero.stat().st_mtime_ns)
         except OSError:
             continue
-        css += f".st-key-scenery::before{{background-image:url({image})}}"
+        css += f".stApp::before{{background-image:url({image})}}"
         break
     else:
         logging.getLogger(__name__).warning(
@@ -280,14 +280,16 @@ if tab == studio:
             ):
                 preview(id)
 elif tab == triage:
-    if not queue:
-        html('<div class="rule good">No invoices waiting for review.</div>')
-    else:
-        id = st.selectbox(
-            "Review a flagged document",
-            queue,
-            format_func=lambda i: f"#{i}  {records[i]['filename']}",
-        )
+    with st.container(key="panelQueue"):
+        if not queue:
+            html('<div class="rule good">No invoices waiting for review.</div>')
+        else:
+            id = st.selectbox(
+                "Review a flagged document",
+                queue,
+                format_func=lambda i: f"#{i}  {records[i]['filename']}",
+            )
+    if queue:
         inv = invoices[id]
         left, right = st.columns([4, 5], gap="large")
         with left, st.container(key="panelReceipt"):
@@ -355,129 +357,139 @@ elif tab == triage:
                         "Complete each item and check numeric fields and tax categories."
                     )
 else:
-    search = st.text_input("Search by supplier, invoice, TIN or filename")
-    currency = st.radio("Currency", ["All"] + SUPPORTED_CURRENCIES, horizontal=True)
-    data = []
-    for i, r in records.items():
-        inv = invoices[i]
-        if currency != "All" and inv.currency != currency:
-            continue
-        if (
-            search.casefold()
-            not in " ".join(
-                [
-                    inv.supplier_name,
-                    inv.invoice_number,
-                    inv.supplier_tin or "",
-                    r["filename"],
+    with st.container(key="panelLedger"):
+        search = st.text_input("Search by supplier, invoice, TIN or filename")
+        currency = st.radio("Currency", ["All"] + SUPPORTED_CURRENCIES, horizontal=True)
+        data = []
+        for i, r in records.items():
+            inv = invoices[i]
+            if currency != "All" and inv.currency != currency:
+                continue
+            if (
+                search.casefold()
+                not in " ".join(
+                    [
+                        inv.supplier_name,
+                        inv.invoice_number,
+                        inv.supplier_tin or "",
+                        r["filename"],
+                    ]
+                ).casefold()
+            ):
+                continue
+            data.append(
+                {
+                    "state": r["state"],
+                    "source": r["provider"],
+                    **inv.model_dump(exclude={"line_items", "qr_payload_raw"}),
+                    "file": r["filename"],
+                    "audited_utc": r["created_at"],
+                    "updated_utc": r["updated_at"],
+                    "notes": " | ".join(
+                        ValidationResult.model_validate_json(
+                            r["validation"]
+                        ).failure_reasons
+                    ),
+                    "sha256": r["digest"],
+                }
+            )
+        if data:
+            df = pd.DataFrame(data)
+            for field in ("fiscal_day", "receipt_counter"):
+                df[field] = df[field].astype("Int64")
+            if st.checkbox("Posting only · approved non-demo invoices"):
+                df = df[
+                    (df.source != "Demo")
+                    & df.state.isin(["APPROVED", "MANUALLY_APPROVED"])
                 ]
-            ).casefold()
-        ):
-            continue
-        data.append(
-            {
-                "state": r["state"],
-                "source": r["provider"],
-                **inv.model_dump(exclude={"line_items", "qr_payload_raw"}),
-                "file": r["filename"],
-                "audited_utc": r["created_at"],
-                "updated_utc": r["updated_at"],
-                "notes": " | ".join(
-                    ValidationResult.model_validate_json(
-                        r["validation"]
-                    ).failure_reasons
-                ),
-                "sha256": r["digest"],
-            }
-        )
-    if data:
-        df = pd.DataFrame(data)
-        for field in ("fiscal_day", "receipt_counter"):
-            df[field] = df[field].astype("Int64")
-        if st.checkbox("Posting only · approved non-demo invoices"):
-            df = df[
-                (df.source != "Demo") & df.state.isin(["APPROVED", "MANUALLY_APPROVED"])
-            ]
-        chart = df[df.state != "REJECTED"].copy()
-        if not chart.empty:
-            chart["category"] = chart.state.map(
-                lambda s: "At risk" if s == "FLAGGED" else "Approved"
-            )
-            grouped = chart.groupby(
-                ["currency", "category"], as_index=False
-            ).vat_amount.sum()
-            bars, donut = st.columns([3, 2])
-            donut.plotly_chart(
-                px.pie(
-                    chart,
-                    names="category",
-                    hole=0.7,
-                    color="category",
-                    color_discrete_map={"Approved": "#261E19", "At risk": "#B49A7F"},
-                    height=310,
-                ).update_layout(
-                    title="Invoice mix",
-                    font_family="Plus Jakarta Sans",
-                    font_color="#261E19",
-                    paper_bgcolor="rgba(0,0,0,0)",
-                    margin={"t": 50, "b": 30, "l": 10, "r": 10},
-                    legend_orientation="h",
-                ),
-                theme=None,
-                width="stretch",
-            )
-            bars.plotly_chart(
-                px.bar(
-                    grouped,
-                    x="currency",
-                    y="vat_amount",
-                    color="category",
-                    barmode="group",
-                    color_discrete_map={"Approved": "#261E19", "At risk": "#B49A7F"},
-                    labels={
-                        "vat_amount": "Input VAT",
-                        "currency": "Currency",
-                        "category": "Status",
-                    },
-                    height=310,
+            chart = df[df.state != "REJECTED"].copy()
+            if not chart.empty:
+                chart["category"] = chart.state.map(
+                    lambda s: "At risk" if s == "FLAGGED" else "Approved"
                 )
-                .update_layout(
-                    font_family="Plus Jakarta Sans",
-                    font_color="#261E19",
-                    paper_bgcolor="rgba(0,0,0,0)",
-                    plot_bgcolor="rgba(0,0,0,0)",
-                    margin={"t": 20, "b": 20},
-                    bargap=0.6,
+                grouped = chart.groupby(
+                    ["currency", "category"], as_index=False
+                ).vat_amount.sum()
+                bars, donut = st.columns([3, 2])
+                donut.plotly_chart(
+                    px.pie(
+                        chart,
+                        names="category",
+                        hole=0.7,
+                        color="category",
+                        color_discrete_map={
+                            "Approved": "#261E19",
+                            "At risk": "#B49A7F",
+                        },
+                        height=310,
+                    ).update_layout(
+                        title="Invoice mix",
+                        font_family="Plus Jakarta Sans",
+                        font_color="#261E19",
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        margin={"t": 50, "b": 30, "l": 10, "r": 10},
+                        legend_orientation="h",
+                    ),
+                    theme=None,
+                    width="stretch",
                 )
-                .update_yaxes(gridcolor="#DFD7C8", tickfont_family="JetBrains Mono"),
-                theme=None,
-                **STRETCH,
-            )
-        st.dataframe(df, hide_index=True, **STRETCH)
-        safe = df.apply(
-            lambda col: col.map(
-                lambda x: (
-                    "'" + x
-                    if isinstance(x, str)
-                    and x.lstrip().startswith(("=", "+", "-", "@"))
-                    else x
+                bars.plotly_chart(
+                    px.bar(
+                        grouped,
+                        x="currency",
+                        y="vat_amount",
+                        color="category",
+                        barmode="group",
+                        color_discrete_map={
+                            "Approved": "#261E19",
+                            "At risk": "#B49A7F",
+                        },
+                        labels={
+                            "vat_amount": "Input VAT",
+                            "currency": "Currency",
+                            "category": "Status",
+                        },
+                        height=310,
+                    )
+                    .update_layout(
+                        font_family="Plus Jakarta Sans",
+                        font_color="#261E19",
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        plot_bgcolor="rgba(0,0,0,0)",
+                        margin={"t": 20, "b": 20},
+                        bargap=0.6,
+                    )
+                    .update_yaxes(
+                        gridcolor="#DFD7C8", tickfont_family="JetBrains Mono"
+                    ),
+                    theme=None,
+                    **STRETCH,
+                )
+            st.dataframe(df, hide_index=True, **STRETCH)
+            safe = df.apply(
+                lambda col: col.map(
+                    lambda x: (
+                        "'" + x
+                        if isinstance(x, str)
+                        and x.lstrip().startswith(("=", "+", "-", "@"))
+                        else x
+                    )
                 )
             )
-        )
-        with st.container(
-            key="panelExport", horizontal=True, vertical_alignment="center"
-        ):
-            st.caption(
-                "Use Posting only to exclude demo, rejected and flagged rows. Check the destination template before importing."
-            )
-            st.download_button(
-                "Download Pastel / QuickBooks CSV",
-                safe.to_csv(index=False).encode("utf-8-sig"),
-                "fiscalguard.csv",
-                "text/csv",
-            )
-    else:
-        html('<div class="rule good">No matching invoices yet.</div>')
+            with st.container(
+                key="panelExport", horizontal=True, vertical_alignment="center"
+            ):
+                st.caption(
+                    "Use Posting only to exclude demo, rejected and flagged rows. Check the destination template before importing."
+                )
+                st.download_button(
+                    "Download Pastel / QuickBooks CSV",
+                    safe.to_csv(index=False).encode("utf-8-sig"),
+                    "fiscalguard.csv",
+                    "text/csv",
+                )
+        else:
+            html('<div class="rule good">No matching invoices yet.</div>')
 st.caption(
     f"{len(rows)} audited · {len(queue)} open · "
     + (f"{sum(times) / len(times):.2f} s average this session · " if times else "")
