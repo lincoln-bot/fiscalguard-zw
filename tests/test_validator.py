@@ -234,3 +234,56 @@ def test_quantity_still_requires_positive_value():
 
     with pytest.raises(ValidationError, match="greater than 0"):
         LineItem(description="Tape", quantity=0, unit_price=1, total=0)
+
+
+def test_gemini_invoice_request_and_response(monkeypatch):
+    import json
+
+    from google.genai import types
+
+    from src.extractor import online
+
+    monkeypatch.setenv("GEMINI_API_KEY", "mock")
+    invoice = {
+        "supplier_name": "Harare Office Supplies",
+        "invoice_number": "INV-1048",
+        "invoice_date": "2026-03-12",
+        "supplier_tin": "1234567890",
+        "device_id": None,
+        "fiscal_day": 92,
+        "receipt_counter": 17,
+        "verification_code": None,
+        "line_items": [
+            {
+                "description": "A4 paper",
+                "quantity": 2,
+                "unit_price": 5,
+                "total": 10,
+                "tax": "standard",
+            }
+        ],
+        "currency": "USD",
+        "subtotal": 10,
+        "vat_amount": 1.50,
+        "total_amount": 11.50,
+        "confidence_score": 0.97,
+        "qr_payload_raw": None,
+    }
+    content = {"role": "model", "parts": [{"text": json.dumps(invoice)}]}
+    candidate = {"content": content, "finishReason": "STOP"}
+    with patch("google.genai._api_client.BaseApiClient.request") as request:
+        request.return_value = types.HttpResponse(
+            body=json.dumps({"candidates": [candidate]})
+        )
+        result = online(Image.new("RGB", (64, 64)), "Gemini")
+
+    request.assert_called_once()
+    config = request.call_args.args[2]["generationConfig"]
+    assert config["responseMimeType"] == "application/json"
+    schema = config["responseSchema"]
+    assert "quantity" in schema["properties"]["line_items"]["items"]["properties"]
+    serialized = json.dumps(schema)
+    for key in ("additionalProperties", "additional_properties", "$ref", "$defs"):
+        assert f'"{key}":' not in serialized
+    assert isinstance(result, ExtractedInvoice)
+    assert result.model_dump() == invoice

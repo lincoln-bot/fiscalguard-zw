@@ -13,10 +13,7 @@ class StrictModel(BaseModel):
 
 class LineItem(StrictModel):
     description: str = Field(min_length=1)
-    # Gemini cannot serialize exclusiveMinimum. Pydantic still enforces gt=0.
-    quantity: float = Field(
-        gt=0, le=1e9, json_schema_extra=lambda schema: schema.pop("exclusiveMinimum", None)
-    )
+    quantity: float = Field(gt=0, le=1e9)
     unit_price: Money
     total: Money
     tax: Literal["standard", "zero", "exempt"] = "standard"

@@ -68,6 +68,31 @@ def decode_qr(image: Image.Image) -> str | None:
     return results[0].data.decode("utf8", "replace") if results else None
 
 
+def _gemini_schema() -> dict:
+    """Filter Gemini-incompatible keywords without changing local validation."""
+    schema = ExtractedInvoice.model_json_schema()
+
+    def clean(node: object) -> None:
+        if isinstance(node, dict):
+            for key in (
+                "additionalProperties",
+                "additional_properties",
+                "exclusiveMinimum",
+                "minLength",
+                "default",
+            ):
+                node.pop(key, None)
+            for value in node.values():
+                clean(value)
+        elif isinstance(node, list):
+            for value in node:
+                clean(value)
+
+    # Include nested definitions before google-genai inlines references.
+    clean(schema)
+    return schema
+
+
 def online(image: Image.Image, provider: str) -> ExtractedInvoice:
     buf = io.BytesIO()
     image.save(buf, "PNG")
@@ -80,7 +105,7 @@ def online(image: Image.Image, provider: str) -> ExtractedInvoice:
             types.Part.from_bytes(data=buf.getvalue(), mime_type="image/png"),
         ]
         config = types.GenerateContentConfig(
-            response_mime_type="application/json", response_schema=ExtractedInvoice
+            response_mime_type="application/json", response_schema=_gemini_schema()
         )
         with genai.Client(
             api_key=os.getenv("GEMINI_API_KEY"), http_options={"timeout": 45000}
@@ -96,8 +121,6 @@ def online(image: Image.Image, provider: str) -> ExtractedInvoice:
                 response = client.models.generate_content(
                     model="gemini-2.0-flash", contents=contents, config=config
                 )
-            if isinstance(getattr(response, "parsed", None), ExtractedInvoice):
-                return response.parsed
             if not response.text:
                 raise ValueError("No structured invoice returned.")
             return ExtractedInvoice.model_validate_json(response.text)
