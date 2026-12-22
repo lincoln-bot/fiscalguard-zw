@@ -9,18 +9,36 @@ def test_clerk_workflow(tmp_path, monkeypatch):
         str(Path(__file__).resolve().parents[1] / "src/app.py"), default_timeout=15
     ).run()
     assert not app.exception
-    app.button[1].click().run()
-    assert not app.exception and app.get("download_button") and app.get("plotly_chart")
-    app.button[1].click().run()
-    assert "Duplicate" in app.info[0].value
-    app.button[3].click().run()
-    assert app.warning and not app.exception
+
+    def press(label):
+        next(btn for btn in app.button if btn.label == label).click().run()
+        assert not app.exception
+
+    def navigate(label):
+        app.radio[0].set_value(label).run()
+        assert not app.exception
+
+    assert len(app.button) == 13
+    press("Hardware · USD")
+    press("Hardware · USD")
+    assert "Duplicate" in app.toast[0].value
+    assert len(app.session_state["audit_times"]) == 1
+    press("Missing device")
+    navigate("Exception Triage")
+    assert any("INVALID_FDMS_FIELD" in x.value for x in app.markdown)
     next(x for x in app.text_input if x.label == "Device Id").set_value("12345")
-    app.button[4].click().run()
-    assert not app.exception and "MANUALLY APPROVED" in app.info[0].value
-    app.button[2].click().run()
-    app.button[5].click().run()
-    assert not app.exception and "REJECTED" in app.info[0].value
+    press("Approve & Re-Validate")
+    assert "MANUALLY APPROVED" in app.toast[0].value
+    navigate("Audit Studio")
+    press("VAT error")
+    navigate("Exception Triage")
+    assert any("MATH_MISMATCH" in x.value for x in app.markdown)
+    press("Reject Supplier Invoice")
+    assert "REJECTED" in app.toast[0].value
+    navigate("Tax Ledger & Analytics")
+    assert app.get("download_button") and app.get("plotly_chart")
+    app.radio[1].set_value("ZiG").run()
+    assert not app.exception and not app.get("plotly_chart")
 
 
 def test_posting_excludes_samples_and_handles_blank_receipt(tmp_path, monkeypatch):
@@ -41,8 +59,12 @@ def test_posting_excludes_samples_and_handles_blank_receipt(tmp_path, monkeypatc
     app = AppTest.from_file(
         str(Path(__file__).resolve().parents[1] / "src/app.py"), default_timeout=15
     ).run()
-    assert not app.exception and app.warning
+    assert not app.exception
+    app.radio[0].set_value("Exception Triage").run()
+    assert not app.exception and app.slider
+    app.radio[0].set_value("Audit Studio").run()
     app.button[1].click().run()
+    app.radio[0].set_value("Tax Ledger & Analytics").run()
     assert not app.exception and app.get("plotly_chart")
     next(c for c in app.checkbox if c.label.startswith("Posting only")).check().run()
     assert not app.exception and not app.get("plotly_chart")

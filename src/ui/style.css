@@ -1,0 +1,64 @@
+:root{--ink:#112f2c;--mint:#087759;--muted:#536577;--line:#e2e8f0;--mono:"JetBrains Mono",monospace;--ease:cubic-bezier(.16,1,.3,1)}
+#MainMenu,footer,header[data-testid=stHeader],[data-testid=stToolbar]{display:none}
+.stApp,.stApp p,.stApp input,.stApp button,.stApp [data-baseweb=select],.stApp h2,.stApp h3{font-family:"Plus Jakarta Sans",sans-serif}
+.stApp{background:#f8fafc;color:var(--ink)}
+.block-container{max-width:1380px;padding:0 4.5% 52px}
+.bar,.row,.brand,.tag,.stat label,.title{display:flex;align-items:center;gap:10px}
+.bar,.row,.stat label{justify-content:space-between;flex-wrap:wrap}
+.bar{padding:21px 0;border-bottom:1px solid var(--line);margin-bottom:8px}
+.brand{font-size:23px;font-weight:800;letter-spacing:-1px}.brand span{color:#a65d04;margin-left:-5px}
+.tag,.hint,.stat label,.sub{font-size:12px;color:var(--muted);font-weight:600}
+.tag{border-radius:30px;background:#edf2f6;padding:7px 12px;display:inline-flex;gap:7px}
+.good{background:#def7ec;color:#066348}.bad{background:#ffeded;color:#b42332}
+.pulse{background:#10b981;width:7px;height:7px;border-radius:50%;animation:pulse 2s infinite}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.stat,.panel,[class*=st-key-panel]{border:1px solid var(--line);border-radius:20px;background:white;padding:21px;box-shadow:0 3px 6px #17294104;min-width:0}
+.stat{animation:rise .6s var(--ease) both;animation-delay:var(--delay);padding:16px 19px}
+.stat label{font-size:13px}.stat strong{font:600 30px var(--mono);letter-spacing:-1.3px;display:block;margin:6px 0 10px}
+.stat strong.money{font-size:18px;line-height:22px;letter-spacing:-.5px}
+.stat i{border-radius:11px;background:var(--tint);color:var(--tone);display:grid;place-items:center;height:34px;width:34px}
+.track{height:4px;border-radius:6px;background:#edf2f5;overflow:hidden}.track div{background:var(--tone);height:100%;border-radius:6px}
+.stRadio [role=radiogroup]{background:#e9eef2;padding:5px;gap:3px;border-radius:30px;width:fit-content;margin:5px 0;flex-wrap:wrap}
+.stRadio [role=radiogroup] label{border-radius:30px;padding:10px 22px;margin:0!important;color:#425463;transition:all .3s var(--ease)}
+.stRadio [role=radiogroup] label>div:first-child{display:none}
+.stRadio label p{font-weight:700;font-size:13px}
+.stRadio label:has(input:checked){background:var(--ink);color:white;box-shadow:0 2px 5px #18333222}
+.stRadio label:focus-within{outline:2px solid #d97706}
+.title{font-size:20px;letter-spacing:-.65px;font-weight:800}.title svg{color:#0b8768}
+.stApp button[kind],.stApp [data-testid=stDownloadButton] button{border-radius:30px;border:1px solid #dae3e9;background:#fff;color:var(--ink);transition:all .28s var(--ease)}
+.stApp button[kind] p{font-size:13px;font-weight:700}
+.stApp button[kind]:hover,.stRadio label:hover{transform:translateY(-2px);border-color:#e5a445;box-shadow:0 5px 12px #b8770c19}
+.stApp button[kind*=rimary],.stApp [data-testid=stDownloadButton] button{background:#f59e0b;color:#271b05;border-color:#ed9800;min-height:44px}
+.stApp button[kind]:disabled{opacity:.6}
+.stApp [data-testid=stFileUploaderDropzone]{background:#f8fafc;border:1.5px dashed #aabfc7;border-radius:16px;display:flex;flex-direction:column;justify-content:center;min-height:160px;gap:12px;transition:.25s}
+.stApp [data-testid=stFileUploaderDropzone]:hover{background:#fffbf2;border-color:#d97706}
+.stApp [data-testid=stFileUploaderDropzoneInstructions]{margin:0;gap:10px}
+.stApp [data-testid=stFileUploaderDropzoneInstructions] svg{fill:#087759}
+.stApp [data-testid=stForm]{padding:0;border:0}
+.stApp [data-baseweb=input],.stApp [data-baseweb=select]>div{border-radius:11px;border:1px solid #dde5eb;background:#f8fafc}
+.stApp input,.mono,.lines,.stApp code{font:500 13px var(--mono);overflow-wrap:anywhere}
+.st-key-pills button[kind]{min-height:32px;padding:5px 11px;background:#f8fafc}.st-key-pills button[kind] p{font-size:12px}
+.empty{background:#e5f4ee;border-radius:16px;min-height:438px;text-align:center;display:grid;place-content:center;justify-items:center;padding:18px;background-image:radial-gradient(#aacfc477 1px,transparent 1px);background-size:18px 18px}
+.empty svg{width:min(100%,315px);filter:drop-shadow(0 14px 14px #004e401a)}
+.empty b{font-size:26px;letter-spacing:-1px;margin:10px 0}.empty .sub{max-width:300px;font-size:14px;line-height:1.65}
+.rule{padding:10px 12px;border-radius:10px;font-size:13px;font-weight:600;margin:6px 0;animation:rise .5s var(--ease) both}
+.lines{width:100%;font-size:12px;text-align:right}.lines td,.lines th{padding:9px 4px;border:0;border-bottom:1px solid var(--line);text-align:right}.lines :first-child{text-align:left}
+.scan{position:fixed;inset:0;background:#0a242acc;z-index:99999;display:grid;place-content:center;color:white;font-weight:700}
+.scan:after{content:"";height:4px;background:#f59e0b;border-radius:3px;margin-top:12px;animation:scan 1.2s infinite alternate}
+@keyframes scan{from{clip-path:inset(0 90% 0 0)}to{clip-path:inset(0 0 0 70%)}}
+@keyframes rise{from{opacity:0;transform:translateY(9px)}to{opacity:1;transform:none}}
+@keyframes pulse{50%{box-shadow:0 0 0 5px #10b98128}}
+@media(max-width:980px){.stats{grid-template-columns:repeat(2,1fr)}.stat{padding:12px}.bar{gap:12px}.stat strong.money{font-size:15px}}
+@media(max-width:640px){.stats{gap:8px}.stat i{display:none}.stRadio [role=radiogroup] label{padding:8px}.stRadio label p{font-size:11px}.empty{min-height:300px}}
+@media(prefers-reduced-motion:reduce){.stApp *,.scan:after{animation:none!important;transition:none!important}}
+.stApp [data-testid=stFileUploaderDropzone]>span{position:static;align-self:center;margin:0}
+.stApp [data-testid=stFileUploaderDropzone]::before{content:"Drop your invoice here";font-weight:700;font-size:15px}
+.stApp [data-testid=stFileUploaderDropzone]{align-items:center;gap:7px}
+.stApp [data-testid=stFileUploaderDropzoneInstructions]{flex:none;width:auto}
+.st-key-workspace_nav{margin-top:10px}
+.st-key-panelPassport,.st-key-panelUpload{padding-bottom:24px}
+.title{padding-bottom:10px}
+.stRadio [data-testid=stRadioOption]>div:first-of-type>div:first-child:not([data-testid]){display:none}
+.st-key-panelExport{padding:14px 20px}
+.stApp .st-key-panelReview button[kind=secondaryFormSubmit]{color:#b42332}
+.st-key-panelPassport .stVerticalBlock:has(>.stElementContainer .rule){gap:6px}

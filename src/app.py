@@ -9,38 +9,22 @@ import logging
 import os
 import uuid
 import warnings
+from time import perf_counter
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from PIL import ImageEnhance, ImageOps
 from pydantic import ValidationError
 
 from src.config import SAMPLES, SUPPORTED_CURRENCIES
 from src.extractor import render_document
 from src.ingest import Ledger
 from src.schemas import ExtractedInvoice, LineItem, ValidationResult
+from src.ui.views import details, empty, header, heading, highlight_qr, html, rules
 
-STRETCH = (
-    {"width": "stretch"}
-    if tuple(map(int, st.__version__.split(".")[:2])) >= (1, 52)
-    else {"use_container_width": True}
-)
 st.set_page_config(page_title="FiscalGuard ZW", page_icon="🛡️", layout="wide")
-st.markdown(
-    """<style>
-.block-container{max-width:1400px;padding-top:3.8rem}
-.hero{background:linear-gradient(110deg,#063f37,#086652);color:white;border-radius:20px;padding:24px 30px;margin-bottom:16px}
-.hero b{font-size:32px;letter-spacing:-1px}.hero small{letter-spacing:2px;color:#ffdb81;font-weight:700}
-.kpi{border:1px solid #8ba69e55;border-radius:16px;padding:16px 18px;min-height:115px;margin-bottom:12px;border-top:4px solid #0a9474}
-.kpi b{display:block;font-size:1.55rem;line-height:1.3}.kpi span{font-size:.86rem;font-weight:600}
-.gold{border-top-color:#eca931}.pill{display:inline-block;border-radius:20px;padding:5px 14px;background:#dcfce7;color:#065f46;font-size:14px;font-weight:700}
-.warn{background:#fff1c5;color:#78350f}
-[data-testid=stTabs] button p{font-weight:600}
-</style>
-<div class="hero"><small>ZW &nbsp; / &nbsp; SUPPLIER CONTROLS</small><br><b>FiscalGuard ZW</b><br>Check fiscal details and VAT before posting supplier invoices.</div>""",
-    unsafe_allow_html=True,
-)
-
+STRETCH = {"width": "stretch"}
 session = st.session_state
 if "workspace" not in session:
     session.workspace = uuid.uuid4().hex
@@ -54,35 +38,24 @@ invoices = {
     i: ExtractedInvoice.model_validate_json(r["extracted"]) for i, r in records.items()
 }
 queue = [i for i, r in records.items() if r["state"] == "FLAGGED"]
-risk = [
-    f"{c} {sum(invoices[i].vat_amount for i in queue if invoices[i].currency == c):,.2f}"
-    for c in SUPPORTED_CURRENCIES
-]
-metrics = [
-    ("Total Invoices Audited", len(rows)),
-    ("Auto-Approved (VAT Protected)", sum(r["state"] == "APPROVED" for r in rows)),
-    ("Flagged Exceptions", len(queue)),
-    ("Total Input VAT at Risk", "<br>".join(risk)),
-]
-for idx, (col, (label, value)) in enumerate(zip(st.columns(4), metrics)):
-    col.markdown(
-        f'<div class="kpi {"gold" if idx > 1 else ""}"><span>{label}</span><b>{value}</b></div>',
-        unsafe_allow_html=True,
-    )
-st.caption(
-    "Local checks only • No live ZIMRA verification • Risk includes open exceptions in supported currencies only."
-)
+times = session.setdefault("audit_times", [])
+header(rows, invoices, times)
 if "flash" in session:
-    st.info(session.pop("flash"))
+    st.toast(session.pop("flash"))
 
 
 def audit(name: str, data: bytes, provider: str = "Offline") -> None:
+    overlay = st.empty()
+    overlay.markdown(
+        '<div class="scan">AI Document Scan · Checking invoice</div>',
+        unsafe_allow_html=True,
+    )
+    start = perf_counter()
     try:
-        with (
-            st.spinner("Reading the document and checking VAT…"),
-            warnings.catch_warnings(record=True) as notices,
-        ):
+        with warnings.catch_warnings(record=True) as notices:
             session.selected, duplicate = ledger.audit(name, data, provider)
+        if not duplicate:
+            times.append(perf_counter() - start)
         session.flash = (
             (
                 "Duplicate skipped. Showing the existing record."
@@ -105,39 +78,38 @@ def audit(name: str, data: bytes, provider: str = "Offline") -> None:
             "Could not read this invoice. Use a single unlocked PDF page or PNG/JPG up to 12 MiB. For provider errors, check credentials or retry offline."
         )
         return
+    finally:
+        overlay.empty()
     st.rerun()
 
 
-def preview(id: int) -> None:
-    inv = invoices[id]
-    st.markdown(
-        '<span class="pill">✓ QR decoded</span>'
-        if inv.qr_payload_raw
-        else '<span class="pill warn">No readable QR</span>',
-        unsafe_allow_html=True,
+def preview(id: int):
+    qr = invoices[id].qr_payload_raw
+    html(
+        '<span class="tag good">✓ QR decoded</span>'
+        if qr
+        else '<span class="tag bad">QR unreadable</span>'
     )
-    st.image(render_document(ledger.source(id)), **STRETCH)
-    if inv.qr_payload_raw:
-        with st.expander("Decoded payload"):
-            st.code(inv.qr_payload_raw, language=None)
-
-
-def notes(id: int) -> None:
-    row = records[id]
-    inv = invoices[id]
-    st.subheader(inv.supplier_name or "Unknown supplier")
-    st.text(
-        f"{inv.invoice_number}  ·  {inv.invoice_date}  ·  Confidence {inv.confidence_score:.0%}"
+    image = render_document(ledger.source(id))
+    zoom = st.slider("Receipt zoom", 100, 300, 100, 25, key=f"zoom{id}")
+    if st.toggle("Enhance clarity", key=f"clarity{id}"):
+        image = ImageEnhance.Sharpness(ImageOps.autocontrast(image)).enhance(2)
+    if qr and st.toggle("Highlight QR", value=True, key=f"highlight{id}"):
+        highlight_qr(image, qr)
+    if zoom > 100:
+        x = st.slider("Horizontal position", 0, 100, 50)
+        y = st.slider("Vertical position", 0, 100, 50)
+        w, h = image.width * 100 // zoom, image.height * 100 // zoom
+        l, t = (image.width - w) * x // 100, (image.height - h) * y // 100
+        image = image.crop((l, t, l + w, t + h))
+    st.image(
+        image,
+        width="stretch",
+        caption=f"Receipt · {invoices[id].invoice_number} · {invoices[id].currency} {invoices[id].total_amount:,.2f} · {records[id]['state']}",
     )
-    if row["state"] == "FLAGGED":
-        st.error("🚨 Un-fiscalised / Math Error or review required")
-    elif row["state"] == "REJECTED":
-        st.error("Supplier invoice rejected")
-    else:
-        st.success("✅ FDMS Verified locally · " + row["state"].replace("_", " "))
-    result = ValidationResult.model_validate_json(row["validation"])
-    for reason in result.failure_reasons:
-        st.warning(reason)
+    if qr:
+        with st.expander("Decoded QR payload"):
+            st.code(qr, language=None)
 
 
 def review(id: int, edited: ExtractedInvoice | None) -> None:
@@ -146,26 +118,27 @@ def review(id: int, edited: ExtractedInvoice | None) -> None:
     except ValueError as e:
         st.error(str(e))
         return
-    session.flash = "Review saved • " + state.replace("_", " ")
+
+    session.flash = "Review saved · " + state.replace("_", " ")
     st.rerun()
 
 
-live, review_tab, export = st.tabs(
-    [
-        "Live Audit & Upload",
-        f"Exception Queue ({len(queue)})",
-        "Audit-Ready Ledger & Export",
-    ]
+studio, triage, analytics = "Audit Studio", "Exception Triage", "Tax Ledger & Analytics"
+tab = st.radio(
+    "Workspace",
+    [studio, triage, analytics],
+    horizontal=True,
+    label_visibility="collapsed",
+    key="workspace_nav",
 )
-with live:
-    left, right = st.columns(2, gap="large")
-    with left:
-        st.subheader("Upload a supplier invoice")
-        st.caption(
-            "Use fictional data in public demos. Source documents are retained in SQLite."
-        )
+if tab == studio:
+    left, right = st.columns([5, 7], gap="medium")
+    with left, st.container(key="panelUpload"):
+        heading("Invoice scanner", badge='<span class="tag">PDF · PNG · JPG</span>')
         file = st.file_uploader(
-            "Single page • 12 MiB maximum", type=["pdf", "png", "jpg", "jpeg"]
+            "Upload an invoice",
+            type=["pdf", "png", "jpg", "jpeg"],
+            label_visibility="collapsed",
         )
         options = ["Offline"] + [
             name
@@ -175,56 +148,70 @@ with live:
             ]
             if os.getenv(key)
         ]
-        provider = st.selectbox("Extraction mode", options)
-        st.caption(
-            "Offline OCR requires human review for non-samples."
-            if provider == "Offline"
-            else f"Auditing sends the rendered invoice to {provider}."
+        provider = (
+            st.selectbox("Extraction mode", options) if len(options) > 1 else "Offline"
         )
-        if st.button("Audit invoice", type="primary", disabled=file is None):
+        if provider != "Offline":
+            st.caption(f"Rendered page shared with {provider} for extraction.")
+        if st.button(
+            "Scan invoice", type="primary", disabled=file is None, width="stretch"
+        ):
             audit(file.name, file.getvalue(), provider)
-    with right:
-        st.subheader("Try Sample Zimbabwean Invoices")
-        st.caption("Expo demo • Fictional transactions with scannable QR codes")
-        samples = sorted(p for p in SAMPLES.iterdir() if p.suffix in {".pdf", ".png"})
-        for filename, label in [
-            ("01-USD-valid.pdf", "✓  Harare Hardware   ·   USD"),
-            ("07-USD-vat-error.pdf", "⚠  VAT error   ·   USD"),
-            ("09-USD-missing-device.pdf", "⚠  Missing device   ·   USD"),
-        ]:
-            if st.button(label, **STRETCH):
-                audit(filename, (SAMPLES / filename).read_bytes())
-        choice = st.selectbox(
-            "All 12 examples",
-            samples,
-            format_func=lambda p: p.name,
-            index=None,
-            placeholder="Choose a receipt to audit",
+        html(
+            '<div class="row"><b>Try a sample invoice</b><span class="hint">12 examples</span></div>'
         )
-        if choice and choice.name != session.get("last_sample"):
-            session.last_sample = choice.name
-            audit(choice.name, choice.read_bytes())
-        if not choice:
-            session.last_sample = None
-    if session.get("selected") in records:
-        id = session.selected
-        inv = invoices[id]
-        st.divider()
-        left, right = st.columns([4, 5], gap="large")
-        with left:
-            preview(id)
-        with right:
-            notes(id)
-            st.dataframe(
-                [x.model_dump() for x in inv.line_items],
-                hide_index=True,
-                **STRETCH,
+        labels = [
+            "Hardware · USD",
+            "Pharmacy · ZiG",
+            "Telecom · USD",
+            "Fuel · ZiG",
+            "Zero-rated",
+            "Stationery",
+            "VAT error",
+            "Total error",
+            "Missing device",
+            "Missing code",
+            "Subtotal error",
+            "Blurry receipt",
+        ]
+        with st.container(key="pills", horizontal=True, gap="xsmall"):
+            for label, path in zip(
+                labels, sorted(SAMPLES.glob("[0-9][0-9]-*")), strict=True
+            ):
+                if st.button(label, key=path.name):
+                    audit(path.name, path.read_bytes())
+        st.caption(
+            "Offline samples · Single page up to 12 MiB. Originals are stored in SQLite."
+        )
+    with right, st.container(key="panelPassport"):
+        id = session.get("selected")
+        if id not in records:
+            heading(
+                "Digital Compliance Passport",
+                True,
+                '<span class="tag">Awaiting scan</span>',
             )
-            st.text(f"Subtotal {inv.subtotal:,.2f}   •   VAT {inv.vat_amount:,.2f}")
-            st.metric("Invoice total", f"{inv.currency} {inv.total_amount:,.2f}")
-            with st.expander("Fiscal details"):
-                st.json(inv.model_dump(exclude={"qr_payload_raw", "line_items"}))
-with review_tab:
+            empty()
+        else:
+            row = records[id]
+            inv = invoices[id]
+            tone = "bad" if row["state"] in ("FLAGGED", "REJECTED") else "good"
+            heading(
+                "Digital Compliance Passport",
+                True,
+                f'<span class="tag {tone}">{row["state"].replace("_", " ")}</span>',
+            )
+            heading(inv.supplier_name or "Unknown supplier")
+            details(inv)
+            rules(row)
+            with st.expander(
+                "Receipt & QR · "
+                + ("Decoded" if inv.qr_payload_raw else "Unavailable"),
+                expanded=True,
+            ):
+                preview(id)
+elif tab == triage:
+    heading(f"Exception triage · {len(queue)} open", True)
     if not queue:
         st.success("No invoices waiting for review.")
     else:
@@ -235,10 +222,10 @@ with review_tab:
         )
         inv = invoices[id]
         left, right = st.columns([4, 5], gap="large")
-        with left:
+        with left, st.container(key="panelReceipt"):
             preview(id)
-        with right:
-            notes(id)
+        with right, st.container(key="panelReview"):
+            rules(records[id], True)
             key = f"{id}-{records[id]['revision']}"
             with st.form("review-" + key):
                 fields = inv.model_dump()
@@ -299,9 +286,10 @@ with review_tab:
                     st.error(
                         "Complete each item and check numeric fields and tax categories."
                     )
-with export:
+else:
+    heading("Tax ledger & analytics", True)
     search = st.text_input("Search by supplier, invoice, TIN or filename")
-    currency = st.selectbox("Currency", ["All"] + SUPPORTED_CURRENCIES)
+    currency = st.radio("Currency", ["All"] + SUPPORTED_CURRENCIES, horizontal=True)
     data = []
     for i, r in records.items():
         inv = invoices[i]
@@ -351,21 +339,49 @@ with export:
             grouped = chart.groupby(
                 ["currency", "category"], as_index=False
             ).vat_amount.sum()
-            st.plotly_chart(
+            bars, donut = st.columns([3, 2])
+            donut.plotly_chart(
+                px.pie(
+                    chart,
+                    names="category",
+                    hole=0.7,
+                    color="category",
+                    color_discrete_map={"Approved": "#008562", "At risk": "#EF4444"},
+                    height=310,
+                ).update_layout(
+                    title="Invoice mix",
+                    font_family="Plus Jakarta Sans",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    margin={"t": 50, "b": 30, "l": 10, "r": 10},
+                    legend_orientation="h",
+                ),
+                theme=None,
+                width="stretch",
+            )
+            bars.plotly_chart(
                 px.bar(
                     grouped,
                     x="currency",
                     y="vat_amount",
                     color="category",
                     barmode="group",
-                    color_discrete_map={"Approved": "#008562", "At risk": "#e5a229"},
+                    color_discrete_map={"Approved": "#008562", "At risk": "#EF4444"},
                     labels={
                         "vat_amount": "Input VAT",
                         "currency": "Currency",
                         "category": "Status",
                     },
                     height=310,
-                ),
+                )
+                .update_layout(
+                    font_family="Plus Jakarta Sans",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    margin={"t": 20, "b": 20},
+                    bargap=0.6,
+                )
+                .update_yaxes(gridcolor="#e2e8f0", tickfont_family="JetBrains Mono"),
+                theme=None,
                 **STRETCH,
             )
         st.dataframe(df, hide_index=True, **STRETCH)
@@ -379,14 +395,20 @@ with export:
                 )
             )
         )
-        st.caption(
-            "Use Posting only to exclude demo, rejected and flagged rows. Check the destination template before importing."
-        )
-        st.download_button(
-            "Download ZIMRA / Pastel-Ready CSV",
-            safe.to_csv(index=False).encode("utf-8-sig"),
-            "fiscalguard.csv",
-            "text/csv",
-        )
+        with st.container(
+            key="panelExport", horizontal=True, vertical_alignment="center"
+        ):
+            st.caption(
+                "Use Posting only to exclude demo, rejected and flagged rows. Check the destination template before importing."
+            )
+            st.download_button(
+                "Download Pastel / QuickBooks CSV",
+                safe.to_csv(index=False).encode("utf-8-sig"),
+                "fiscalguard.csv",
+                "text/csv",
+            )
     else:
         st.info("No matching invoices yet.")
+st.caption(
+    "Local screening only · No live ZIMRA verification. Latency measures new scans this session."
+)
