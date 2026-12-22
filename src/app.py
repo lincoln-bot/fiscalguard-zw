@@ -20,7 +20,8 @@ from PIL import ImageEnhance, ImageOps
 from pydantic import ValidationError
 
 from src.config import SAMPLES, SUPPORTED_CURRENCIES
-from src.extractor import InvalidDocument, render_document
+from src.errors import InvalidDocument
+from src.extractor import render_document
 from src.ingest import Ledger
 from src.schemas import ExtractedInvoice, LineItem, ValidationResult
 from src.ui.views import (

@@ -188,7 +188,13 @@ def test_exif_rotation():
 @pytest.mark.parametrize("fmt", ["PNG", "HEIF"])
 def test_flatten_transparency(fmt):
     buf = BytesIO()
-    Image.new("RGBA", (64, 64), (0, 0, 0, 0)).save(buf, fmt)
+    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    if fmt == "HEIF":
+        from pillow_heif import from_pillow
+
+        from_pillow(image).save(buf)
+    else:
+        image.save(buf, fmt)
     image = render_document(buf.getvalue())
     assert image.mode == "RGB"
     assert image.getpixel((0, 0)) == (255, 255, 255)
