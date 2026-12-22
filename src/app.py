@@ -8,6 +8,7 @@ if ROOT not in sys.path:
 import base64
 import logging
 import os
+import sqlite3
 import uuid
 import warnings
 from time import perf_counter
@@ -19,7 +20,7 @@ from PIL import ImageEnhance, ImageOps
 from pydantic import ValidationError
 
 from src.config import SAMPLES, SUPPORTED_CURRENCIES
-from src.extractor import render_document
+from src.extractor import InvalidDocument, render_document
 from src.ingest import Ledger
 from src.schemas import ExtractedInvoice, LineItem, ValidationResult
 from src.ui.views import (
@@ -89,7 +90,32 @@ if "flash" in session:
     st.toast(session.pop("flash"))
 
 
+def clear_failure() -> None:
+    session.pop("upload_failure", None)
+
+
+def audit_error(error: Exception, provider: str) -> str:
+    if isinstance(error, InvalidDocument):
+        label = "Invalid File Format"
+    elif isinstance(error, sqlite3.Error):
+        label = "Ledger error"
+    elif isinstance(error, ValidationError):
+        issue = error.errors(include_input=False)[0]
+        field = ".".join(map(str, issue["loc"])) or "invoice"
+        return f"{provider} validation error: {field} — {issue['msg'][:150]}"
+    elif provider != "Offline":
+        label = f"{provider} API Error"
+    else:
+        label = "Offline audit error"
+    reason = getattr(error, "message", None) or str(error) or type(error).__name__
+    for name in ("GEMINI_API_KEY", "OPENAI_API_KEY"):
+        if key := os.getenv(name):
+            reason = reason.replace(key, "[redacted]")
+    return f"{label}: {' '.join(reason.split())[:200]}"
+
+
 def audit(name: str, data: bytes, provider: str = "Offline") -> None:
+    clear_failure()
     overlay = st.empty()
     overlay.markdown(
         '<div class="scan">Checking invoice</div>',
@@ -116,12 +142,12 @@ def audit(name: str, data: bytes, provider: str = "Offline") -> None:
             )
         )
     except Exception as error:  # noqa: BLE001 - SDK and document parser boundary
-        logging.getLogger(__name__).warning(
-            "Invoice audit failed (%s)", type(error).__name__
-        )
-        st.error(
-            "Could not read this invoice. Use a single unlocked PDF page or PNG/JPG up to 12 MiB. For provider errors, check credentials or retry offline."
-        )
+        logging.getLogger(__name__).exception("Invoice audit failed using %s", provider)
+        message = audit_error(error, provider)
+        if provider == "Offline":
+            st.error(message)
+        else:
+            session.upload_failure = message
         return
     finally:
         overlay.empty()
@@ -211,10 +237,11 @@ with st.container(key="scenery"):
 if tab == studio:
     left, right = st.columns([5, 7], gap="medium")
     with left, st.container(key="panelUpload"):
-        heading("Invoice scanner", badge='<span class="tag">PDF · PNG · JPG</span>')
+        heading("Invoice scanner", badge='<span class="tag">PDF · PNG · JPG · HEIC</span>')
         file = st.file_uploader(
             "Upload an invoice",
-            type=["pdf", "png", "jpg", "jpeg"],
+            type=["pdf", "png", "jpg", "jpeg", "heic", "heif"],
+            on_change=clear_failure,
             label_visibility="collapsed",
         )
         options = ["Offline"] + [
@@ -226,7 +253,9 @@ if tab == studio:
             if os.getenv(key)
         ]
         provider = (
-            st.selectbox("Extraction mode", options) if len(options) > 1 else "Offline"
+            st.selectbox("Extraction mode", options, on_change=clear_failure)
+            if len(options) > 1
+            else "Offline"
         )
         if provider != "Offline":
             st.caption(f"Rendered page shared with {provider} for extraction.")
@@ -234,6 +263,10 @@ if tab == studio:
             "Audit invoice", type="primary", disabled=file is None, width="stretch"
         ):
             audit(file.name, file.getvalue(), provider)
+        if file is not None and "upload_failure" in session:
+            st.error(session.upload_failure)
+            if st.button("Retry Using Offline Fallback", width="stretch"):
+                audit(file.name, file.getvalue(), "Offline")
         samples = {
             "Hardware · USD": "01-USD-valid.pdf",
             "Pharmacy · ZiG": "02-ZiG-exempt.png",

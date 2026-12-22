@@ -90,3 +90,39 @@ def test_sample_picker(tmp_path, monkeypatch):
     assert not app.exception
     assert len(app.session_state["audit_times"]) == 1
     assert not app.toast
+
+
+def test_retry_failed_upload_offline(tmp_path, monkeypatch):
+    from io import BytesIO
+    from unittest.mock import patch
+
+    from google.genai.errors import APIError
+    from PIL import Image
+
+    from src.ingest import Ledger
+
+    path = tmp_path / "retry.db"
+    monkeypatch.setenv("FISCALGUARD_DB", str(path))
+    monkeypatch.setenv("FISCALGUARD_WORKSPACE", "retry")
+    monkeypatch.setenv("GEMINI_API_KEY", "mock")
+    buf = BytesIO()
+    Image.new("RGB", (100, 100), "white").save(buf, "PNG")
+    app = AppTest.from_file(
+        str(Path(__file__).resolve().parents[1] / "src/app.py"), default_timeout=15
+    ).run()
+    app.file_uploader[0].upload("invoice.png", buf.getvalue(), "image/png").run()
+    app.selectbox[0].select("Gemini").run()
+    with patch("google.genai.Client") as client:
+        generate = client.return_value.__enter__.return_value.models.generate_content
+        generate.side_effect = APIError(503, {"error": {"message": "Unavailable"}})
+        app.button[0].click().run()
+        assert app.error[0].value == "Gemini API Error: Unavailable"
+        with patch("pytesseract.image_to_string", return_value="Vendor: Test"):
+            retry = next(b for b in app.button if b.label == "Retry Using Offline Fallback")
+            retry.click().run()
+        assert generate.call_count == 2
+    assert not app.exception and not app.error
+    ledger = Ledger(path, "retry")
+    (row,) = ledger.rows()
+    assert row["provider"] == "Offline"
+    assert ledger.source(row["id"]) == buf.getvalue()

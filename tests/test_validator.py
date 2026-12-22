@@ -169,3 +169,62 @@ def test_invalid_input():
         render_document(b"")
     with pytest.raises(OSError):
         render_document(b"unreadable")
+
+
+def test_exif_rotation():
+    photo = Image.new("RGB", (80, 40), "white")
+    photo.paste("black", (0, 0, 40, 40))
+    exif = Image.Exif()
+    exif[274] = 6  # Rotate 90 degrees clockwise.
+    buf = BytesIO()
+    photo.save(buf, "JPEG", exif=exif)
+    upright = render_document(buf.getvalue())
+    assert upright.size == (40, 80)
+    assert upright.getpixel((20, 10))[0] < 10
+    assert upright.getpixel((20, 70))[0] > 245
+    assert not upright.getexif()
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "HEIF"])
+def test_flatten_transparency(fmt):
+    buf = BytesIO()
+    Image.new("RGBA", (64, 64), (0, 0, 0, 0)).save(buf, fmt)
+    image = render_document(buf.getvalue())
+    assert image.mode == "RGB"
+    assert image.getpixel((0, 0)) == (255, 255, 255)
+
+
+def test_gemini_fallback_and_nullable_schema(monkeypatch):
+    import json
+
+    from google.genai import errors, types
+
+    monkeypatch.setenv("GEMINI_API_KEY", "mock")
+    photo = BytesIO()
+    Image.new("RGB", (64, 64)).save(photo, "PNG")
+    invoice = offline("Vendor: Test")
+    content = {"parts": [{"text": invoice.model_dump_json()}]}
+    response = types.HttpResponse(
+        body=json.dumps({"candidates": [{"content": content}]})
+    )
+    # Mock below schema conversion so unsupported Pydantic keywords fail this test.
+    with patch("google.genai._api_client.BaseApiClient.request") as request:
+        request.side_effect = [
+            errors.APIError(503, {"error": {"message": "Unavailable"}}),
+            response,
+        ]
+        assert extract_invoice(photo.getvalue(), "Gemini") == invoice
+    assert [call.args[1] for call in request.call_args_list] == [
+        "models/gemini-2.5-flash:generateContent",
+        "models/gemini-2.0-flash:generateContent",
+    ]
+    schema = request.call_args.args[2]["generationConfig"]["responseSchema"]
+    assert schema["properties"]["device_id"]["nullable"]
+    assert schema["properties"]["fiscal_day"]["nullable"]
+
+
+def test_quantity_still_requires_positive_value():
+    from src.schemas import LineItem
+
+    with pytest.raises(ValidationError, match="greater than 0"):
+        LineItem(description="Tape", quantity=0, unit_price=1, total=0)
