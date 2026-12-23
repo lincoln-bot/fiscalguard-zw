@@ -3,10 +3,11 @@ from io import BytesIO
 from unittest.mock import patch
 
 import pytest
+import qrcode
 from PIL import Image
 from pydantic import ValidationError
 
-from src.config import REQUIRED_FDMS_FIELDS, SAMPLES
+from src.config import REQUIRED_FDMS_FIELDS, SAMPLES, STANDARD_VAT_RATE
 from src.extractor import decode_qr, extract_invoice, offline, render_document
 from src.ingest import Ledger, file_hash
 from src.schemas import ExtractedInvoice
@@ -33,7 +34,7 @@ def test_missing(valid, field):
     [
         ("supplier_tin", "123456789X", "supplier tin"),
         ("device_id", "ABC", "device id"),
-        ("verification_code", "G" * 16, "verification code"),
+        ("verification_code", "ABC!1234", "verification code"),
         ("receipt_counter", -1, "receipt counter"),
         ("fiscal_day", 0, "fiscal day"),
         ("currency", "ZAR", "currency"),
@@ -510,3 +511,64 @@ def test_mixed_vat_when_tax_rounds_to_full_rate(valid):
     valid.vat_amount = 5.41
     valid.total_amount = 41.51
     assert validate_invoice(valid).math_check == "MIXED_VAT_VALID"
+
+
+@pytest.mark.parametrize("gross", [False, True])
+@pytest.mark.parametrize("offset", [-0.11, -0.10, 0, 0.10, 0.11])
+def test_retail_line_tolerance(valid, gross, offset):
+    line = valid.line_items[0]
+    line.total = round((41.40 if gross else 36) + offset, 2)
+    if not gross:
+        valid.subtotal = round(line.total + 5, 2)
+        valid.vat_amount = round(valid.subtotal * STANDARD_VAT_RATE, 2)
+        valid.total_amount = round(valid.subtotal + valid.vat_amount, 2)
+    result = validate_invoice(valid)
+    assert result.math_discrepancy == pytest.approx(abs(offset))
+    if abs(offset) <= 0.10:
+        assert result.status == "APPROVED"
+    else:
+        assert result.status == "FLAGGED"
+        assert result.failure_reasons[0].startswith("Line 1 mismatch")
+
+
+@pytest.mark.parametrize("code", ["Zx123456", "G" * 16, "a7" * 16])
+def test_printed_verification_code(valid, code):
+    valid.qr_payload_raw = None
+    valid.verification_code = code
+    assert validate_invoice(valid).status == "APPROVED"
+
+
+@pytest.mark.parametrize("code", [None, "A" * 7, "B" * 33, "bad!code"])
+def test_qr_replaces_only_verification_code(valid, code):
+    valid.verification_code = code
+    valid.qr_payload_raw = "   "
+    assert validate_invoice(valid).status == "FLAGGED"
+    valid.qr_payload_raw = "https://fdms.zimra.co.zw/receipt/12345678"
+    assert validate_invoice(valid).status == "APPROVED"
+
+
+@pytest.mark.parametrize("field", ["device_id", "supplier_tin"])
+def test_qr_still_requires_identifiers(valid, field):
+    valid.qr_payload_raw = "https://fdms.zimra.co.zw/receipt/12345678"
+    valid.verification_code = None
+    setattr(valid, field, None)
+    result = validate_invoice(valid)
+    assert result.status == "FLAGGED"
+    assert len(result.failure_reasons) == 1
+    assert field.replace("_", " ") in result.failure_reasons[0]
+    tip = "Check that the top header and bottom fiscal footer of the receipt are not cropped out."
+    assert tip in result.failure_reasons[0]
+    assert tip in result.audit_summary.recommended_action
+
+
+def test_decoded_qr_verifies_receipt(valid, monkeypatch):
+    payload = "https://fdms.zimra.co.zw/receipt/12345678"
+    buf = BytesIO()
+    qrcode.make(payload).save(buf, "PNG")
+    monkeypatch.setenv("OPENAI_API_KEY", "mock")
+    valid.verification_code = None
+    valid.qr_payload_raw = None
+    with patch("src.extractor.online", return_value=valid):
+        receipt = extract_invoice(buf.getvalue(), "OpenAI")
+    assert receipt.qr_payload_raw == payload
+    assert validate_invoice(receipt).status == "APPROVED"

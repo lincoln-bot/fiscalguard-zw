@@ -23,18 +23,30 @@ FORMATS = {
     "device_id": (r"[0-9]{1,10}", "1–10 digits"),
     "fiscal_day": (r"[1-9][0-9]{0,8}", "positive integer"),
     "receipt_counter": (r"[1-9][0-9]{0,8}", "positive integer"),
-    "verification_code": (r"[A-Fa-f0-9]{16}", "16 hexadecimal characters"),
+    "verification_code": (
+        r"[A-Za-z0-9]{8,32}",
+        "8–32 alphanumeric characters or a readable QR code",
+    ),
 }
+
+CROP_TIP = "Check that the top header and bottom fiscal footer of the receipt are not cropped out."
+LINE_TOLERANCE = 0.10
 
 
 def dec(value: float) -> Decimal:
     return Decimal(str(value))
 
 
+def cents(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 def audit_summary(
     inv: ExtractedInvoice, errors: list[str], mixed: bool = False
 ) -> AuditSummary:
     def summary(title, explanation, action):
+        if any(CROP_TIP in error for error in errors):
+            action = f"{action} {CROP_TIP}"
         return AuditSummary(
             verdict_title=title,
             plain_english_explanation=explanation,
@@ -103,9 +115,16 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
         value = str(getattr(inv, field) or "")
         pattern, hint = FORMATS[field]
         if field == "verification_code":
+            qr = (inv.qr_payload_raw or "").strip()
+            # FG1 encodes synthetic fixture data, not fiscal verification.
+            if qr and not qr.startswith("FG1:"):
+                continue
             value = value.replace(" ", "").replace("-", "")
         if not re.fullmatch(pattern, value) or not value.strip("0"):
-            errors.append(f"Missing or invalid {field.replace('_', ' ')} ({hint}).")
+            message = f"Missing or invalid {field.replace('_', ' ')} ({hint})."
+            if field in {"supplier_tin", "device_id"}:
+                message += f" {CROP_TIP}"
+            errors.append(message)
     if inv.confidence_score < CONFIDENCE_THRESHOLD:
         errors.append(
             f"Extraction confidence {inv.confidence_score:.1%} below {CONFIDENCE_THRESHOLD:.0%}. Review the source."
@@ -118,22 +137,33 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
     def check(
         label: str, actual: float, expected: Decimal, tolerance: float = MATH_TOLERANCE
     ) -> None:
-        expected = expected.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        expected = cents(expected)
         diff = abs(dec(actual) - expected)
         differences.append(diff)
         if diff > dec(tolerance):
             errors.append(f"{label} mismatch. Expected {expected}, found {actual:.2f}.")
 
-    net = taxable = Decimal(0)
-    for i, item in enumerate(inv.line_items, 1):
-        check(f"Line {i}", item.total, dec(item.quantity) * dec(item.unit_price))
-        net += dec(item.total)
-        if item.tax == "standard":
-            taxable += dec(item.total)
-    check("Subtotal", inv.subtotal, net)
-    subtotal, vat = dec(inv.subtotal), dec(inv.vat_amount)
-    total = subtotal + vat
     rate = dec(STANDARD_VAT_RATE)
+    subtotal, vat = dec(inv.subtotal), dec(inv.vat_amount)
+    net = taxable = printed = printed_taxable = Decimal(0)
+    for i, item in enumerate(inv.line_items, 1):
+        actual = dec(item.total)
+        base = dec(item.quantity) * dec(item.unit_price)
+        gross = cents(base * (1 + rate))
+        base = cents(base)
+        inclusive = abs(actual - gross) < abs(actual - base)
+        check(f"Line {i}", item.total, gross if inclusive else base, LINE_TOLERANCE)
+        line_net = base if inclusive else actual
+        printed += actual
+        net += line_net
+        if item.tax == "standard":
+            printed_taxable += actual
+            taxable += line_net
+    # Some POS subtotals sum the printed lines, others exclude embedded VAT.
+    if abs(subtotal - printed) < abs(subtotal - net):
+        net, taxable = printed, printed_taxable
+    check("Subtotal", inv.subtotal, net)
+    total = subtotal + vat
     # Tax categories may be absent even when only part of the sale is taxable.
     # For tiny exempt lines the rounded VAT can equal the full standard rate.
     labelled_mix = 0 < taxable < net
