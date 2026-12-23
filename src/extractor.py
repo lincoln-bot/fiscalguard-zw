@@ -158,12 +158,31 @@ def _vision_images(image):
     return "image/jpeg", [buf.getvalue()]
 
 
+def _provider_message(provider, exc):
+    # Only expose the provider's message field, never a raw SDK exception.
+    if provider == "Gemini":
+        message = getattr(exc, "message", None)
+    else:
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict):
+            body = body.get("error", body)
+        message = body.get("message") if isinstance(body, dict) else None
+    if not isinstance(message, str) or not message.strip():
+        return None
+    for name in ("OPENAI_API_KEY", "GEMINI_API_KEY"):
+        if key := os.getenv(name):
+            message = message.replace(key, "[redacted]")
+    return message
+
+
 def _vision_error(provider, exc):
     if provider == "OpenAI" and "openrouter.ai" in os.getenv("OPENAI_BASE_URL", ""):
         provider = "OpenRouter"
     status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
     if not isinstance(status, int):
         status = None
+    if status and (message := _provider_message(provider, exc)):
+        return VisionError(provider, status, message)
     reasons = {
         400: "Invalid vision request",
         401: "Invalid API Key",
@@ -199,6 +218,7 @@ def _checked_invoice(inv):
 
 def online(image: Image.Image, provider: str) -> ExtractedInvoice:
     mime, pages = _vision_images(image)
+    failures = []
     if provider == "Gemini":
         from google import genai
         from google.genai import types
@@ -222,21 +242,24 @@ def online(image: Image.Image, provider: str) -> ExtractedInvoice:
                         ExtractedInvoice.model_validate_json(response.text or "")
                     )
                 except Exception as exc:
+                    failures.append((model, _vision_error(provider, exc)))
                     if model == GEMINI_MODELS[-1]:
-                        raise _vision_error(provider, exc) from exc
+                        raise VisionError.from_attempts(failures) from exc
     from openai import OpenAI
 
     urls = [f"data:{mime};base64," + base64.b64encode(p).decode() for p in pages]
     primary = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+    base_url = (os.getenv("OPENAI_BASE_URL") or "").rstrip("/")
+    if base_url == "https://openrouter.ai":
+        base_url += "/api/v1"
     with OpenAI(
+        base_url=base_url or None,
         api_key=os.getenv("OPENAI_API_KEY"), timeout=20, max_retries=0
     ) as client:
         models = tuple(dict.fromkeys((primary, *FREE_MODELS)))
         for model in models:
             try:
-                if model.endswith(":free") or "openrouter.ai" in os.getenv(
-                    "OPENAI_BASE_URL", ""
-                ):
+                if model.endswith(":free") or "openrouter.ai" in base_url:
                     # Free OpenRouter models may not support strict structured outputs.
                     result = client.chat.completions.create(
                         model=model,
@@ -287,11 +310,9 @@ def online(image: Image.Image, provider: str) -> ExtractedInvoice:
                     parsed = response.output_parsed
                 return _checked_invoice(parsed)
             except Exception as exc:
-                # A fallback 404 must not mask a primary credential or quota error.
-                if model == primary:
-                    primary_error = _vision_error(provider, exc)
+                failures.append((model, _vision_error(provider, exc)))
                 if model == models[-1]:
-                    raise primary_error from exc
+                    raise VisionError.from_attempts(failures) from exc
 
 
 def offline(text: str) -> ExtractedInvoice:

@@ -324,3 +324,73 @@ def test_blank_vision_responses_do_not_replace_audit(client, monkeypatch):
         assert call.call_count == 4
         cached = client.post(path, files=files).json()
         assert cached == {**original, "duplicate": True}
+
+
+def test_router_errors_reach_scanner(client, monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+    from openai import APIStatusError
+    from PIL import Image
+
+    monkeypatch.setenv("OPENAI_API_KEY", "mock-key")
+    monkeypatch.setenv("OPENAI_MODEL", "primary")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.ai")
+    image = io.BytesIO()
+    Image.new("RGB", (100, 100)).save(image, "JPEG")
+    with patch("openai.OpenAI") as sdk:
+        call = sdk.return_value.__enter__.return_value.chat.completions.create
+        call.side_effect = [
+            APIStatusError(
+                "SDK wrapper",
+                response=httpx.Response(
+                    code, request=httpx.Request("POST", "https://example.org")
+                ),
+                body={"error": {"message": message}},
+            )
+            for code, message in [
+                (401, "Invalid mock-key"),
+                (429, "Rate limited"),
+                (404, "No endpoints found"),
+            ]
+        ]
+        response = client.post(
+            "/api/audit/upload?provider=OpenAI",
+            files={"file": ("receipt.jpeg", image.getvalue())},
+        )
+    assert sdk.call_args.kwargs["base_url"] == "https://openrouter.ai/api/v1"
+    assert response.status_code == 401
+    detail = response.json()["detail"]
+    assert "OpenRouter API Error: 401 Invalid [redacted]" in detail
+    assert (
+        "google/gemma-3-27b-it:free: OpenRouter API Error: 429 Rate limited" in detail
+    )
+    assert (
+        "mistralai/mistral-small-3.1-24b-instruct:free: OpenRouter API Error: 404 No endpoints found"
+        in detail
+    )
+
+
+def test_gemini_failure_reaches_scanner(client, monkeypatch):
+    from unittest.mock import patch
+
+    from google.genai.errors import APIError
+    from PIL import Image
+
+    monkeypatch.setenv("GEMINI_API_KEY", "mock")
+    image = io.BytesIO()
+    Image.new("RGB", (100, 100)).save(image, "JPEG")
+    with patch("google.genai.Client") as sdk:
+        call = sdk.return_value.__enter__.return_value.models.generate_content
+        call.side_effect = APIError(
+            403, {"error": {"message": "Project permission missing"}}
+        )
+        response = client.post(
+            "/api/audit/upload?provider=Gemini",
+            files={"file": ("receipt.jpeg", image.getvalue())},
+        )
+    assert response.status_code == 403
+    assert (
+        "Gemini API Error: 403 Project permission missing" in response.json()["detail"]
+    )
+    assert client.get("/api/ledger").json() == []
