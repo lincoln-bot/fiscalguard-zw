@@ -25,13 +25,18 @@ export default defineConfig({
         name: "FiscalGuard ZW",
         short_name: "FiscalGuard",
         start_url: "/",
-        display: "standalone",
+        scope: "/",
+        display: "minimal-ui",
         theme_color: "#0F172A",
         background_color: "#F4F5F7",
         orientation: "portrait-primary",
         icons: [
-          { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
-          { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+          {
+            src: "/icon-192.png",
+            sizes: "192x192",
+            type: "image/png",
+            purpose: "any",
+          },
           {
             src: "/icon-512.png",
             sizes: "512x512",

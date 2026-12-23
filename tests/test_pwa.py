@@ -14,5 +14,7 @@ def test_install_icon(filename, size):
     with Image.open(PUBLIC / filename) as icon:
         assert icon.format == "PNG"
         assert icon.size == (size, size)
+        if filename.startswith("icon-"):
+            assert icon.mode == "RGBA"
         assert icon.convert("RGBA").getchannel("A").getextrema() == (255, 255)
         icon.load()
