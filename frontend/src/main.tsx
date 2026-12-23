@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { Component, type ReactNode, useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { motion } from "framer-motion";
 import {
@@ -22,6 +22,7 @@ import {
 import "@fontsource-variable/dm-sans";
 import "./style.css";
 import {
+  compressPhoto,
   json,
   request,
   illustration,
@@ -48,12 +49,25 @@ const descriptions = [
   "Compare flagged fields with the original before signing off.",
   "Export approved invoices. Sample records download separately.",
 ];
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+function EngineWait() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 3000);
+    return () => clearTimeout(timer);
+  }, []);
+  return slow ? <strong role="status">Waking up audit engine...</strong> : null;
+}
 function Preview({ path, body }: { path: string; body?: FormData }) {
   const [src, set] = useState("");
   useEffect(() => {
     let url = "",
       active = true;
+    const file = body?.get("file");
+    if (file instanceof File && file.type.startsWith("image/")) {
+      url = URL.createObjectURL(file);
+      set(url);
+      return () => URL.revokeObjectURL(url);
+    }
     request(path ? "preview/" + path : "preview", body)
       .then((res) => res.blob())
       .then((blob) => {
@@ -128,7 +142,9 @@ function Scanner({
         <p>
           {provider === "Offline"
             ? "Documents stay on this server."
-            : "The invoice image will be sent to " + provider + "."}
+            : provider === "OpenAI"
+              ? "The configured OpenAI or OpenRouter service may send the image to fallback vision models."
+              : "The invoice image will be sent to Gemini."}
         </p>
       </div>
     </Card>
@@ -150,6 +166,20 @@ function Detail({
   );
   return (
     <div className="detail">
+      {row.audit_summary && (
+        <section
+          className="dossier"
+          data-approved={row.state.includes("APPROVED")}
+          aria-label="Audit Dossier"
+        >
+          <strong>Audit Dossier</strong>
+          <h2>{row.audit_summary.verdict_title}</h2>
+          {row.status_note && <p>{row.status_note}</p>}
+          <p>{row.audit_summary.plain_english_explanation}</p>
+          <b>Recommended action</b>
+          <p>{row.audit_summary.recommended_action}</p>
+        </section>
+      )}
       <div>
         {row.id > 0 ? (
           <Preview path={String(row.id)} />
@@ -356,12 +386,14 @@ function App() {
     progress(0);
     const form = new FormData(),
       sample = typeof input === "string";
-    if (!sample) form.append("file", input);
+
     const path = sample ? "sample/" + input : "upload?provider=" + provider;
-    setScan({ path: sample ? path : "", body: sample ? undefined : form });
+    setScan({ path: "" });
     const timer = setInterval(() => progress((s) => Math.min(s + 1, 2)), 850);
     try {
-      const [r] = await Promise.all([json("audit/" + path, form), delay(2600)]);
+      if (!sample) form.append("file", await compressPhoto(input));
+      setScan({ path: sample ? path : "", body: sample ? undefined : form });
+      const r = await json("audit/" + path, form);
       open(r);
       refresh();
     } catch (e) {
@@ -516,7 +548,12 @@ function App() {
             )}
           </>
         ) : (
-          !error && <LoaderCircle className="animate-spin" />
+          !error && (
+            <>
+              <LoaderCircle className="animate-spin" />
+              <EngineWait />
+            </>
+          )
         )}
       </main>
       <dialog
@@ -550,7 +587,7 @@ function App() {
         {scan && (
           <div className="scanning">
             <div>
-              <Preview {...scan} />
+              {(scan.path || scan.body) && <Preview {...scan} />}
               <motion.hr
                 initial={{ top: "0%" }}
                 animate={{ top: "98%" }}
@@ -562,6 +599,7 @@ function App() {
               />
             </div>
             <h2>Scanning invoice</h2>
+            {(scan.path || scan.body) && <EngineWait />}
             {[
               "Decoding QR",
               "Extracting Line Items",
@@ -590,4 +628,27 @@ function App() {
     </>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+class WorkspaceBoundary extends Component<{ children: ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section className="recovery" role="alert">
+        <ShieldCheck size={40} />
+        <h1>Something hiccuped</h1>
+        <p>Reload the workspace and check the ledger before scanning again.</p>
+        <button className="primary" onClick={() => window.location.reload()}>
+          Reload Workspace
+        </button>
+      </section>
+    );
+  }
+}
+createRoot(document.getElementById("root")!).render(
+  <WorkspaceBoundary>
+    <App />
+  </WorkspaceBoundary>,
+);

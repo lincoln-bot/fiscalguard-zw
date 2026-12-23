@@ -368,3 +368,116 @@ def test_openai_confidence_requires_core_fields(valid, missing):
         )
         result = online(Image.new("RGB", (64, 64)), "OpenAI")
     assert result.confidence_score == (0 if missing else 0.95)
+
+
+@pytest.mark.parametrize(
+    "symbol, expected",
+    [
+        ("$", "USD"),
+        ("US$", "USD"),
+        (" usd$ ", "USD"),
+        ("U.s.D", "USD"),
+        ("ZWG", "ZiG"),
+        ("zig", "ZiG"),
+        (" Z$ ", "ZiG"),
+        ("ZiG$", "ZiG"),
+    ],
+)
+def test_receipt_currency(valid, symbol, expected):
+    valid.currency = symbol
+    assert validate_invoice(valid).status == "APPROVED"
+    assert ExtractedInvoice.model_validate(valid.model_dump()).currency == expected
+    scanned = offline(f"Total: {symbol}11.50")
+    assert scanned.currency == expected
+    assert scanned.total_amount == 11.5
+
+
+@pytest.mark.parametrize("tax", ["zero", "exempt"])
+def test_mixed_summary_at_tolerance(valid, tax):
+    valid.line_items[0].tax = tax
+    valid.vat_amount = 0.75
+    valid.total_amount = 41.80
+    result = validate_invoice(valid)
+    assert result.status == "APPROVED"
+    assert result.math_check == "MIXED_VAT_VALID"
+    assert "mixed VAT" in result.audit_summary.plain_english_explanation
+    valid.total_amount = 41.81
+    assert validate_invoice(valid).math_check == "INVALID"
+
+
+def test_audit_summary(valid):
+    approved = validate_invoice(valid).audit_summary
+    assert "passed" in approved.verdict_title
+    assert "USD 6.15" in approved.plain_english_explanation
+    assert "ledger" in approved.recommended_action
+    valid.total_amount += 2
+    mismatch = validate_invoice(valid).audit_summary
+    assert "Math discrepancy" in mismatch.verdict_title
+    assert "47.15" in mismatch.plain_english_explanation
+    valid.verification_code = None
+    missing = validate_invoice(valid).audit_summary
+    assert "verification code" in missing.verdict_title
+    assert "FDMS" in missing.recommended_action
+
+
+def test_large_phone_photo(valid, monkeypatch):
+    import base64
+
+    from src.extractor import online
+
+    monkeypatch.setenv("OPENAI_API_KEY", "mock")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_MODEL", "primary")
+    source = BytesIO()
+    Image.new("RGB", (1500, 2000)).save(source, "PNG", compress_level=0)
+    assert len(source.getvalue()) > 8 * 1024**2
+    image = render_document(source.getvalue())
+    with patch("openai.OpenAI") as client:
+        call = client.return_value.__enter__.return_value.responses.parse
+        call.return_value.output_parsed = valid
+        online(image, "OpenAI")
+        url = call.call_args.kwargs["input"][0]["content"][1]["image_url"]
+    assert url.startswith("data:image/jpeg;base64,")
+    with Image.open(BytesIO(base64.b64decode(url.split(",")[1]))) as sent:
+        assert sent.format == "JPEG"
+        assert sent.size == (1200, 1600)
+    assert image.size == (1500, 2000)
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_router_fallback(valid, monkeypatch, status):
+    import httpx
+    from openai import APIStatusError
+
+    from src.extractor import FREE_MODELS, online
+
+    monkeypatch.setenv("OPENAI_API_KEY", "mock")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OPENAI_MODEL", "primary")
+    response = httpx.Response(
+        status, request=httpx.Request("POST", "https://example.org")
+    )
+    error = APIStatusError("busy", response=response, body=None)
+    with patch("openai.OpenAI") as client:
+        call = client.return_value.__enter__.return_value.chat.completions.create
+        result = call.return_value
+        result.choices[0].message.content = valid.model_dump_json()
+        call.side_effect = [error, error, result]
+        assert online(Image.new("RGB", (40, 40)), "OpenAI") == valid
+        assert [c.kwargs["model"] for c in call.call_args_list] == [
+            "primary",
+            *FREE_MODELS,
+        ]
+
+
+def test_mixed_vat_when_tax_rounds_to_full_rate(valid):
+    line = valid.line_items[1]
+    line.quantity = 1
+    line.unit_price = line.total = 0.01
+    line.tax = "exempt"
+    valid.line_items[0].quantity = 1
+    valid.line_items[0].unit_price = valid.line_items[0].total = 36.04
+    valid.subtotal = 36.05
+    valid.vat_amount = 5.41
+    valid.total_amount = 41.51
+    assert validate_invoice(valid).math_check == "MIXED_VAT_VALID"

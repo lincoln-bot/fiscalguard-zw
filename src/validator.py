@@ -10,7 +10,12 @@ from src.config import (
     STANDARD_VAT_RATE,
     SUPPORTED_CURRENCIES,
 )
-from src.schemas import ExtractedInvoice, ValidationResult
+from src.schemas import (
+    AuditSummary,
+    ExtractedInvoice,
+    ValidationResult,
+    normalize_currency,
+)
 
 # Local screening profile. Preserve leading zeros on printed identifiers.
 FORMATS = {
@@ -26,9 +31,67 @@ def dec(value: float) -> Decimal:
     return Decimal(str(value))
 
 
+def audit_summary(
+    inv: ExtractedInvoice, errors: list[str], mixed: bool = False
+) -> AuditSummary:
+    def summary(title, explanation, action):
+        return AuditSummary(
+            verdict_title=title,
+            plain_english_explanation=explanation,
+            recommended_action=action,
+        )
+
+    if not errors:
+        basis = "The mixed VAT totals balance" if mixed else "The amounts balance"
+        return summary(
+            "Receipt passed local fiscal checks",
+            f"{basis} and the required fiscal details are present. "
+            f"Recorded VAT is {normalize_currency(inv.currency)} {inv.vat_amount:,.2f}.",
+            "Post to the ledger and confirm eligibility with ZIMRA before claiming input VAT.",
+        )
+    if not inv.line_items or not inv.confidence_score:
+        return summary(
+            "Receipt needs manual review",
+            "The scan did not reliably capture the receipt. Payment and VAT amounts are unconfirmed.",
+            "Upload a clearer photo or verify all fields and line items in Exception Triage.",
+        )
+    if any("verification code" in e for e in errors):
+        return summary(
+            "Missing or invalid ZIMRA verification code",
+            "The fiscal code is missing or unreadable. Claiming input VAT could put the deduction at risk.",
+            "Check the code against the original or request a reprinted FDMS receipt before paying.",
+        )
+    mismatch = next((e for e in errors if " mismatch." in e), None)
+    if mismatch:
+        return summary(
+            "Math discrepancy detected",
+            mismatch.replace(" mismatch. Expected", " mismatch, expected")
+            + " Payment or VAT could be incorrect.",
+            "Compare the line prices, VAT and total with the original before paying or posting.",
+        )
+    if any("supplier tin" in e for e in errors):
+        return summary(
+            "Check the supplier TIN",
+            "The supplier tax number is missing or invalid. The VAT claim may be rejected.",
+            "Verify the ten digits in Exception Triage or request a corrected receipt.",
+        )
+    if errors[0].startswith("Extraction confidence"):
+        return summary(
+            "Check the scan against the original",
+            "Some details were hard to read. Confirm the payment and VAT amounts before posting.",
+            "Review every field in Exception Triage or upload a clearer photo.",
+        )
+    return summary(
+        "Review before posting",
+        errors[0].partition(". ")[0].rstrip(".")
+        + ". Hold payment and any VAT claim until verified.",
+        "Compare the flagged fields with the receipt in Exception Triage and correct any transcription errors.",
+    )
+
+
 def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
     errors = []
-    if inv.currency not in SUPPORTED_CURRENCIES:
+    if normalize_currency(inv.currency) not in SUPPORTED_CURRENCIES:
         errors.append("Unsupported currency. Use USD or ZiG.")
     if not inv.invoice_number or not inv.supplier_name:
         errors.append("Missing invoice number or supplier name.")
@@ -72,10 +135,12 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
     total = subtotal + vat
     rate = dec(STANDARD_VAT_RATE)
     # Tax categories may be absent even when only part of the sale is taxable.
-    mixed = vat < subtotal * rate and abs(dec(inv.total_amount) - total) <= dec(
-        MIXED_VAT_TOLERANCE
-    )
-    if not mixed:
+    # For tiny exempt lines the rounded VAT can equal the full standard rate.
+    labelled_mix = 0 < taxable < net
+    balanced = abs(dec(inv.total_amount) - total) <= dec(MIXED_VAT_TOLERANCE)
+    reduced_vat = balanced and vat < subtotal * rate
+    mixed = reduced_vat or (balanced and labelled_mix)
+    if not reduced_vat:
         check("VAT", inv.vat_amount, taxable * rate)
     check(
         "Grand total",
@@ -87,6 +152,12 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
     if len(errors) > prior_errors or not inv.line_items:
         math_check = "INVALID"
     return ValidationResult(
+        audit_summary=audit_summary(inv, errors, mixed),
+        status_note=(
+            "Online vision was unavailable. Offline extraction was used. Verify the results against the original."
+            if inv._offline_fallback
+            else None
+        ),
         status="FLAGGED" if errors else "APPROVED",
         failure_reasons=errors,
         math_check=math_check,

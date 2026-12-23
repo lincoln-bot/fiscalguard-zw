@@ -722,3 +722,36 @@ header {
     display: none;
   }
 }
+
+.dossier {
+  grid-column: 1 / -1;
+  padding: 18px 22px;
+  background: #fff7e8;
+  border-left: 4px solid #bc680c;
+  border-radius: 12px;
+}
+.dossier[data-approved="true"] {
+  background: #ecfaf4;
+  border-color: #137759;
+}
+.dossier strong {
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  font-size: 12px;
+}
+.dossier p {
+  color: #343d49;
+  margin: 4px 0 8px;
+}
+section.recovery[role="alert"] {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+  margin: 15vh auto;
+  width: min(90%, 430px);
+  padding: 32px;
+  background: white;
+  color: #182331;
+  border-radius: 20px;
+  box-shadow: 0 10px 40px #18233114;
+}

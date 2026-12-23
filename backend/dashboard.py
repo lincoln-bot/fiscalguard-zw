@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from src.config import SAMPLES, STANDARD_VAT_RATE, SUPPORTED_CURRENCIES
+from src.schemas import ExtractedInvoice
+from src.validator import audit_summary
 
 APPROVED = {"APPROVED", "MANUALLY_APPROVED"}
 HARARE = timezone(timedelta(hours=2))
@@ -16,6 +18,16 @@ def invoice(row):
     data.pop("digest", None)
     for key in ("extracted", "validation"):
         data[key] = json.loads(data[key])
+    validation = data["validation"]
+    # Older ledger entries predate structured summaries. Keep their original decisions.
+    if "audit_summary" not in validation:
+        validation["audit_summary"] = audit_summary(
+            ExtractedInvoice.model_validate(data["extracted"]),
+            validation["failure_reasons"],
+            validation.get("math_check") == "MIXED_VAT_VALID",
+        ).model_dump()
+    data["audit_summary"] = validation["audit_summary"]
+    data["status_note"] = validation.get("status_note")
     return data
 
 

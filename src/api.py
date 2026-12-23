@@ -6,7 +6,9 @@ import os
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.dashboard import APPROVED, SAMPLE_FILES, invoice, summary
@@ -23,6 +25,24 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc):
+    issue = exc.errors()[0]
+    field = " ".join(map(str, issue["loc"][1:])) or "Request"
+    return JSONResponse({"detail": f"{field} — {issue['msg']}"}, status_code=422)
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(request, exc):
+    return JSONResponse(
+        {
+            "detail": "The audit service encountered an error. Refresh the workspace and try again."
+        },
+        status_code=500,
+        headers={"Access-Control-Allow-Origin": "*"},
+    )
 
 
 @app.get("/")

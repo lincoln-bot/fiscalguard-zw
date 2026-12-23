@@ -152,3 +152,54 @@ def test_vision(client, monkeypatch, provider):
     monkeypatch.setattr(extractor, "online", fake)
     assert client.post(path, files=files).json()["state"] == "APPROVED"
     assert "Harare Hardware" in client.get("/api/ledger/export").text
+
+
+def test_offline_fallback_and_duplicate(client, monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+    from openai import APIStatusError
+    from PIL import Image
+
+    monkeypatch.setenv("OPENAI_API_KEY", "mock")
+    monkeypatch.setenv("OPENAI_MODEL", "primary")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    image = io.BytesIO()
+    Image.new("RGB", (100, 100)).save(image, "JPEG")
+    path = "/api/audit/upload?provider=OpenAI"
+    files = {"file": ("phone.jpg", image.getvalue())}
+    response = httpx.Response(429, request=httpx.Request("POST", "https://example.org"))
+    busy = APIStatusError("busy", response=response, body=None)
+    with (
+        patch("openai.OpenAI") as sdk,
+        patch("pytesseract.image_to_string", return_value="Total: ZWG 11.50"),
+    ):
+        api = sdk.return_value.__enter__.return_value
+        api.responses.parse.side_effect = api.chat.completions.create.side_effect = busy
+        row = client.post(path, files=files).json()
+        assert api.responses.parse.call_count == 1
+        assert api.chat.completions.create.call_count == 2
+        assert row["state"] == "FLAGGED"
+        assert row["provider"] == "Offline"
+        assert "Offline" in row["status_note"]
+        assert row["audit_summary"]["recommended_action"]
+        duplicate = client.post(path, files=files).json()
+        assert (
+            duplicate["duplicate"]
+            and duplicate["audit_summary"] == row["audit_summary"]
+        )
+
+
+def test_json_errors(client, monkeypatch):
+    from src import api
+
+    assert isinstance(client.get("/api/dashboard?days=0").json()["detail"], str)
+
+    def broken(*args):
+        raise RuntimeError("private details")
+
+    monkeypatch.setattr(api, "summary", broken)
+    with TestClient(app, raise_server_exceptions=False, headers=client.headers) as safe:
+        response = safe.get("/api/dashboard")
+    assert response.status_code == 500
+    assert "private details" not in response.json()["detail"]

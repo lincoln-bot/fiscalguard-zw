@@ -75,6 +75,8 @@ class Ledger:
         inv = extract_invoice(data, provider)
         if is_sample(data):
             provider = "Demo"
+        elif inv._offline_fallback:
+            provider = "Offline"
         result = validate_invoice(inv)
         with self.connect() as db:
             cur = db.execute(

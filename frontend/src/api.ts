@@ -26,6 +26,12 @@ export type Run = {
   revision: number;
   provider: string;
   duplicate?: boolean;
+  audit_summary?: {
+    verdict_title: string;
+    plain_english_explanation: string;
+    recommended_action: string;
+  };
+  status_note?: string | null;
   extracted: Invoice;
   validation: { failure_reasons: string[]; math_discrepancy: number };
 };
@@ -41,35 +47,99 @@ export type Dashboard = {
   samples: string[];
   rate: number;
 };
-const workspace = (localStorage.fiscalWorkspace ||= crypto.randomUUID());
-export async function request(path: string, body?: FormData | string) {
-  const res = await fetch(
-    (import.meta.env.VITE_API_URL || "") + "/api/" + path,
-    {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        "X-Workspace": workspace,
-        ...(typeof body === "string"
-          ? { "Content-Type": "application/json" }
-          : {}),
-      },
-      body,
-    },
-  );
-  if (!res.ok) {
-    const detail = (await res.json().catch(() => ({}))).detail;
-    throw Error(
-      typeof detail === "string"
-        ? detail
-        : detail?.[0]?.loc?.slice(2).join(" ") +
-            " " +
-            (detail?.[0]?.msg || "Request failed"),
+async function send<T>(
+  path: string,
+  body: FormData | string | undefined,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
+  const workspace = (localStorage.fiscalWorkspace ||= crypto.randomUUID());
+  // Receipt uploads are deduplicated by digest. Never replay a review decision.
+  const attempts = path.includes("/resolve") ? 1 : 2;
+  for (let attempt = 1; ; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(),
+      path.startsWith("audit/") ? 90000 : 30000,
     );
+    try {
+      const response = await fetch(
+        (import.meta.env.VITE_API_URL || "") + "/api/" + path,
+        {
+          method: body === undefined ? "GET" : "POST",
+          headers: {
+            "X-Workspace": workspace,
+            ...(typeof body === "string"
+              ? { "Content-Type": "application/json" }
+              : {}),
+          },
+          body,
+          signal: controller.signal,
+        },
+      );
+      if (!response.ok) {
+        const detail = (await response.json().catch(() => null))?.detail;
+        throw Error(
+          typeof detail === "string"
+            ? detail
+            : "The audit service is unavailable. Please try again.",
+        );
+      }
+      return await read(response);
+    } catch (error) {
+      if (
+        !controller.signal.aborted &&
+        !(error instanceof TypeError) &&
+        !(error instanceof Error && error.name === "TimeoutError")
+      )
+        throw error;
+      if (attempt >= attempts)
+        throw Error(
+          "Connection interrupted. Check your network and refresh the workspace.",
+        );
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  return res;
 }
-export const json = async (path: string, body?: FormData | string) =>
-  (await request(path, body)).json();
+export const request = (path: string, body?: FormData | string) =>
+  send(path, body, async (response) => response);
+export const json = (path: string, body?: FormData | string) =>
+  send(path, body, (response) => response.json());
+
+export async function compressPhoto(file: File): Promise<File> {
+  if (file.size <= 1.5 * 1024 ** 2 || !file.type.startsWith("image/"))
+    return file;
+  const url = URL.createObjectURL(file);
+  try {
+    const photo = new Image();
+    photo.src = url;
+    await photo.decode();
+    const ratio = Math.min(
+      1,
+      1600 / Math.max(photo.naturalWidth, photo.naturalHeight),
+    );
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(photo.naturalWidth * ratio));
+    canvas.height = Math.max(1, Math.round(photo.naturalHeight * ratio));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(photo, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.85),
+    );
+    return blob && blob.size < file.size
+      ? new File([blob], file.name.replace(/(\.[^.]+)?$/, ".jpg"), {
+          type: blob.type,
+        })
+      : file;
+  } catch {
+    return file;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 export const money = (n: number) =>
   n.toLocaleString("en-US", {
     minimumFractionDigits: 2,
