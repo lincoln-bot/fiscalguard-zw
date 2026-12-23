@@ -33,11 +33,12 @@ class ExtractedInvoice(StrictModel):
     subtotal: Money
     vat_amount: Money
     total_amount: Money
-    confidence_score: float = Field(ge=0, le=1)
+    confidence_score: float = Field(default_factory=float, ge=0, le=1)
     qr_payload_raw: str | None = None
 
 
 class ValidationResult(StrictModel):
     status: Literal["APPROVED", "FLAGGED"]
     failure_reasons: list[str]
+    math_check: Literal["VALID", "MIXED_VAT_VALID", "INVALID"] | None = None
     math_discrepancy: float = Field(ge=0)

@@ -287,3 +287,84 @@ def test_gemini_invoice_request_and_response(monkeypatch):
         assert f'"{key}":' not in serialized
     assert isinstance(result, ExtractedInvoice)
     assert result.model_dump() == invoice
+
+
+@pytest.mark.parametrize("total", [41.70, 41.75, 41.80])
+def test_mixed_vat_without_line_tax_labels(valid, total):
+    valid.vat_amount = 0.75
+    valid.total_amount = total
+    result = validate_invoice(valid)
+    assert result.status == "APPROVED"
+    assert result.math_check == "MIXED_VAT_VALID"
+    assert result.math_discrepancy <= 0.05
+
+    valid.line_items[0].quantity = 2
+    result = validate_invoice(valid)
+    assert result.status == "FLAGGED"
+    assert result.math_check == "INVALID"
+
+
+@pytest.mark.parametrize("vat,total", [(0.75, 41.81), (7, 48)])
+def test_mixed_vat_rejects_unbalanced_or_excess_tax(valid, vat, total):
+    valid.vat_amount = vat
+    valid.total_amount = total
+    result = validate_invoice(valid)
+    assert result.status == "FLAGGED"
+    assert result.math_check == "INVALID"
+
+
+@pytest.mark.parametrize(
+    "tin,device,counter,code",
+    [
+        ("BP No", "Fiscal Device", "Receipt No", "Verification Code"),
+        ("VAT Reg", "FDMS ID", "Counter", "Fiscal Signature"),
+    ],
+)
+def test_zimra_labels(tin, device, counter, code):
+    from src.extractor import PROMPT
+
+    invoice = offline(
+        f"{tin}: 0123456789\n{device}: 001234\nFiscal Day: 17\n"
+        f"{counter}: 42\n{code}: 0123456789ABCDEF\nVAT: 0.75"
+    )
+    assert invoice.supplier_tin == "0123456789"
+    assert invoice.device_id == "001234"
+    assert invoice.fiscal_day == 17
+    assert invoice.receipt_counter == 42
+    assert invoice.verification_code == "0123456789ABCDEF"
+    assert invoice.vat_amount == 0.75
+    for label, field in zip(
+        (tin, device, "Fiscal Day", counter, code), REQUIRED_FDMS_FIELDS
+    ):
+        assert any(
+            label in line and line.endswith(field) for line in PROMPT.splitlines()
+        )
+
+
+@pytest.mark.parametrize("score", [None, 0.0, 0.45])
+def test_vision_confidence(valid, score):
+    from src.extractor import online
+
+    valid.confidence_score = score or 0.0
+    with patch("google.genai.Client") as client:
+        call = client.return_value.__enter__.return_value.models.generate_content
+        call.return_value.text = valid.model_dump_json(
+            exclude={"confidence_score"} if score is None else set()
+        )
+        result = online(Image.new("RGB", (64, 64)), "Gemini")
+    assert result.confidence_score == (score or 0.95)
+
+
+@pytest.mark.parametrize(
+    "missing", [{}, {"supplier_name": ""}, {"currency": ""}, {"total_amount": 0}]
+)
+def test_openai_confidence_requires_core_fields(valid, missing):
+    from src.extractor import online
+
+    with patch("openai.OpenAI") as client:
+        call = client.return_value.__enter__.return_value.responses.parse
+        call.return_value.output_parsed = valid.model_copy(
+            update={"confidence_score": 0.0, **missing}
+        )
+        result = online(Image.new("RGB", (64, 64)), "OpenAI")
+    assert result.confidence_score == (0 if missing else 0.95)

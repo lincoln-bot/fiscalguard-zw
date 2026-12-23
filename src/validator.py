@@ -5,6 +5,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from src.config import (
     CONFIDENCE_THRESHOLD,
     MATH_TOLERANCE,
+    MIXED_VAT_TOLERANCE,
     REQUIRED_FDMS_FIELDS,
     STANDARD_VAT_RATE,
     SUPPORTED_CURRENCIES,
@@ -48,13 +49,16 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
         )
     if not inv.line_items:
         errors.append("Missing line items.")
+    prior_errors = len(errors)
     differences = [Decimal(0)]
 
-    def check(label: str, actual: float, expected: Decimal) -> None:
+    def check(
+        label: str, actual: float, expected: Decimal, tolerance: float = MATH_TOLERANCE
+    ) -> None:
         expected = expected.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         diff = abs(dec(actual) - expected)
         differences.append(diff)
-        if diff > dec(MATH_TOLERANCE):
+        if diff > dec(tolerance):
             errors.append(f"{label} mismatch. Expected {expected}, found {actual:.2f}.")
 
     net = taxable = Decimal(0)
@@ -64,10 +68,27 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
         if item.tax == "standard":
             taxable += dec(item.total)
     check("Subtotal", inv.subtotal, net)
-    check("VAT", inv.vat_amount, taxable * dec(STANDARD_VAT_RATE))
-    check("Grand total", inv.total_amount, dec(inv.subtotal) + dec(inv.vat_amount))
+    subtotal, vat = dec(inv.subtotal), dec(inv.vat_amount)
+    total = subtotal + vat
+    rate = dec(STANDARD_VAT_RATE)
+    # Tax categories may be absent even when only part of the sale is taxable.
+    mixed = vat < subtotal * rate and abs(dec(inv.total_amount) - total) <= dec(
+        MIXED_VAT_TOLERANCE
+    )
+    if not mixed:
+        check("VAT", inv.vat_amount, taxable * rate)
+    check(
+        "Grand total",
+        inv.total_amount,
+        total,
+        MIXED_VAT_TOLERANCE if mixed else MATH_TOLERANCE,
+    )
+    math_check = "MIXED_VAT_VALID" if mixed else "VALID"
+    if len(errors) > prior_errors or not inv.line_items:
+        math_check = "INVALID"
     return ValidationResult(
         status="FLAGGED" if errors else "APPROVED",
         failure_reasons=errors,
+        math_check=math_check,
         math_discrepancy=float(max(differences)),
     )
