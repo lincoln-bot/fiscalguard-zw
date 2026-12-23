@@ -18,15 +18,16 @@ from src.schemas import ExtractedInvoice
 app = FastAPI(title="FiscalGuard ZW")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        url.strip().rstrip("/")
-        for url in os.getenv(
-            "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-        ).split(",")
-    ],
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-Workspace"],
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
+
+
+@app.get("/")
+def healthcheck():
+    return {"status": "ok", "service": "FiscalGuard ZW API"}
 
 
 def ledger(x_workspace: Annotated[str, Header(pattern=r"^[a-f0-9-]{36}$")]):

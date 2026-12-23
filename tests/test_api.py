@@ -19,6 +19,31 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
+def test_healthcheck_without_workspace():
+    with TestClient(app) as client:
+        response = client.get("/", headers={"Origin": "https://fiscalguard.vercel.app"})
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "service": "FiscalGuard ZW API"}
+    assert response.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-credentials" not in response.headers
+
+
+def test_vercel_preview_preflight(client):
+    response = client.options(
+        "/api/audit/upload",
+        headers={
+            "Origin": "https://fiscalguard-preview.vercel.app",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "X-Workspace, X-Request-ID",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "*"
+    assert "POST" in response.headers["access-control-allow-methods"]
+    assert "x-request-id" in response.headers["access-control-allow-headers"].lower()
+    assert "access-control-allow-credentials" not in response.headers
+
+
 def run(client, name):
     result = client.post("/api/audit/sample/" + name)
     assert result.status_code == 200, result.text
