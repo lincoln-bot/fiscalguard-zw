@@ -1,0 +1,10 @@
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.20
+pydantic>=2
+pyzbar>=0.1.9
+pillow>=10
+google-genai
+openai
+pymupdf>=1.24.3
+pytesseract

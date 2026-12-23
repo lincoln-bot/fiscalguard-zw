@@ -8,3 +8,6 @@ __pycache__/
 .ruff_cache/
 .streamlit/secrets.toml
 *.db-*
+
+node_modules/
+dist/

@@ -1,0 +1,5 @@
+*
+!src/
+!backend/
+!data/sample_invoices/
+**/__pycache__
