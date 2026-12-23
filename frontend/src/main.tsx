@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { motion } from "framer-motion";
 import {
   LayoutGrid,
+  Camera,
   ScanLine,
   Files,
   ListChecks,
@@ -31,6 +32,7 @@ import {
   type Invoice,
 } from "./api";
 import { Card, Overview, Table, Copilot } from "./Overview";
+import { InstallApp } from "./InstallApp";
 
 const pages = [
   "Overview",
@@ -82,8 +84,28 @@ function Scanner({
   scan: (s: File | string, provider?: string) => void;
 }) {
   const [provider, set] = useState("Offline");
+  const camera = useRef<HTMLInputElement>(null);
+  function onFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (file) scan(file, provider);
+  }
   return (
     <Card className="scanner">
+      <input
+        hidden
+        ref={camera}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={onFile}
+      />
+      <button
+        className="primary camera"
+        onClick={() => camera.current?.click()}
+      >
+        <Camera /> Snap Receipt Photo
+      </button>
       <label
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
@@ -94,14 +116,7 @@ function Scanner({
         <UploadCloud size={38} />
         <h2>Drop your invoice or click to upload</h2>
         <p>Single-page PDF, PNG or JPG · Up to 12 MiB</p>
-        <input
-          type="file"
-          accept=".pdf,.png,.jpg,.jpeg"
-          onChange={(e) => {
-            if (e.target.files?.length) scan(e.target.files[0], provider);
-            e.target.value = "";
-          }}
-        />
+        <input type="file" accept="image/*,application/pdf" onChange={onFile} />
       </label>
       <div className="flex gap-4 items-center flex-wrap">
         Extraction method
@@ -416,6 +431,7 @@ function App() {
               ),
             )}
           </nav>
+          <InstallApp />
           <div className="tools">
             <button aria-label="Review notifications" onClick={() => go(3)}>
               <Bell size={19} />

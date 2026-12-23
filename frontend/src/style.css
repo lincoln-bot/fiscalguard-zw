@@ -639,3 +639,86 @@ details {
     font-size: 17px;
   }
 }
+
+body {
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+header {
+  padding-top: env(safe-area-inset-top);
+}
+.install,
+.install-tip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  color: #065f46;
+  font-size: 13px;
+}
+.install {
+  min-height: 44px;
+  padding: 0 14px;
+  background: #d1fae5;
+  border-radius: 24px;
+  font-weight: 600;
+}
+.camera {
+  display: none;
+}
+@media (any-pointer: coarse), (max-width: 760px) {
+  .camera {
+    display: flex;
+    width: 100%;
+    margin-bottom: 16px;
+    background: #047857;
+  }
+  .scanner label {
+    padding: 32px 12px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  button,
+  select,
+  .fields input {
+    min-height: 44px;
+  }
+  .tools button,
+  td button,
+  .close {
+    min-width: 44px;
+    justify-content: center;
+  }
+  .fields input,
+  .scanner select {
+    font-size: 16px;
+  }
+}
+@media (max-width: 1420px) {
+  header .shell:has(.install, .install-tip) {
+    flex-wrap: wrap;
+    padding: 14px 0;
+  }
+  header .shell:has(.install, .install-tip) nav {
+    order: 3;
+    overflow: auto;
+    width: 100%;
+  }
+  header .shell:has(.install, .install-tip) nav button {
+    flex: 1;
+  }
+  .install,
+  .install-tip {
+    margin-left: auto;
+  }
+}
+@media (max-width: 620px) {
+  .install,
+  .install-tip {
+    order: 2;
+    width: 100%;
+  }
+  .tools span {
+    display: none;
+  }
+}
