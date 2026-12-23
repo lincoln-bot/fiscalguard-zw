@@ -15,7 +15,8 @@ from src.schemas import ExtractedInvoice, LineItem
 
 GEMINI_MODELS = ("gemini-3.8-flash", "gemini-2.5-flash")
 
-FREE_MODELS = (
+GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
+OPENROUTER_FREE_MODELS = (
     "google/gemma-3-27b-it:free",
     "mistralai/mistral-small-3.1-24b-instruct:free",
 )
@@ -248,19 +249,29 @@ def online(image: Image.Image, provider: str) -> ExtractedInvoice:
     from openai import OpenAI
 
     urls = [f"data:{mime};base64," + base64.b64encode(p).decode() for p in pages]
-    primary = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+    primary = os.getenv("OPENAI_MODEL", "").strip()
     base_url = (os.getenv("OPENAI_BASE_URL") or "").rstrip("/")
     if base_url == "https://openrouter.ai":
         base_url += "/api/v1"
+    is_groq = "groq.com" in base_url.lower()
+    is_openrouter = "openrouter.ai" in base_url.lower()
+    models = [primary] if primary else []
+    if is_groq:
+        if primary != GROQ_VISION_MODEL:
+            models.append(GROQ_VISION_MODEL)
+    elif is_openrouter:
+        models.extend(model for model in OPENROUTER_FREE_MODELS if model != primary)
+    elif not primary:
+        models.append("gpt-4.1-mini")
+
     with OpenAI(
         base_url=base_url or None,
         api_key=os.getenv("OPENAI_API_KEY"), timeout=20, max_retries=0
     ) as client:
-        models = tuple(dict.fromkeys((primary, *FREE_MODELS)))
         for model in models:
             try:
-                if model.endswith(":free") or "openrouter.ai" in base_url:
-                    # Free OpenRouter models may not support strict structured outputs.
+                if is_groq or is_openrouter:
+                    # Request JSON via Chat Completions on compatible vision endpoints.
                     result = client.chat.completions.create(
                         model=model,
                         messages=[

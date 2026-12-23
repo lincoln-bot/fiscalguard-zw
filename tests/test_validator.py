@@ -444,12 +444,41 @@ def test_large_phone_photo(valid, monkeypatch):
     assert image.size == (1500, 2000)
 
 
+@pytest.mark.parametrize(
+    "configured, expected",
+    [
+        (None, ["qwen/qwen3.8-27b"]),
+        ("  ", ["qwen/qwen3.8-27b"]),
+        ("qwen/qwen3.8-27b", ["qwen/qwen3.8-27b"]),
+        ("primary", ["primary", "qwen/qwen3.8-27b"]),
+    ],
+)
+def test_groq_vision_models(monkeypatch, configured, expected):
+    from src.errors import VisionError
+    from src.extractor import online
+
+    monkeypatch.setenv("OPENAI_API_KEY", "mock")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.groq.com/openai/v1")
+    if configured is None:
+        monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    else:
+        monkeypatch.setenv("OPENAI_MODEL", configured)
+    with patch("openai.OpenAI") as client:
+        api = client.return_value.__enter__.return_value
+        call = api.chat.completions.create
+        call.side_effect = RuntimeError("unavailable")
+        with pytest.raises(VisionError):
+            online(Image.new("RGB", (40, 40)), "OpenAI")
+        assert [c.kwargs["model"] for c in call.call_args_list] == expected
+        api.responses.parse.assert_not_called()
+
+
 @pytest.mark.parametrize("status", [429, 503])
 def test_router_fallback(valid, monkeypatch, status):
     import httpx
     from openai import APIStatusError
 
-    from src.extractor import FREE_MODELS, online
+    from src.extractor import OPENROUTER_FREE_MODELS, online
 
     monkeypatch.setenv("OPENAI_API_KEY", "mock")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
@@ -466,7 +495,7 @@ def test_router_fallback(valid, monkeypatch, status):
         assert online(Image.new("RGB", (40, 40)), "OpenAI") == valid
         assert [c.kwargs["model"] for c in call.call_args_list] == [
             "primary",
-            *FREE_MODELS,
+            *OPENROUTER_FREE_MODELS,
         ]
 
 
