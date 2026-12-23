@@ -153,11 +153,6 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
         math_check = "INVALID"
     return ValidationResult(
         audit_summary=audit_summary(inv, errors, mixed),
-        status_note=(
-            "Online vision was unavailable. Offline extraction was used. Verify the results against the original."
-            if inv._offline_fallback
-            else None
-        ),
         status="FLAGGED" if errors else "APPROVED",
         failure_reasons=errors,
         math_check=math_check,

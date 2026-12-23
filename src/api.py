@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.dashboard import APPROVED, SAMPLE_FILES, invoice, summary
-from src.errors import InvalidDocument
+from src.errors import AuditConflict, InvalidDocument, VisionError
 from src.extractor import render_document
 from src.ingest import Ledger
 from src.schemas import ExtractedInvoice
@@ -74,9 +74,14 @@ def entries(store: Store):
     return [invoice(row) for row in store.rows()]
 
 
-def audit(store, name, data, provider="Offline"):
+def audit(store, name, data, provider="Offline", force=False):
     try:
-        id, duplicate = store.audit(name, data, provider)
+        id, duplicate = store.audit(name, data, provider, force=force)
+    except AuditConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except VisionError as exc:
+        status = exc.status if exc.status and 400 <= exc.status < 600 else 502
+        raise HTTPException(status, str(exc)) from exc
     except InvalidDocument as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
@@ -100,11 +105,12 @@ def upload(
     store: Store,
     file: UploadFile,
     provider: Literal["Offline", "Gemini", "OpenAI"] = "Offline",
+    force: bool = False,
 ):
     data = read_file(file)
     if provider != "Offline" and not os.getenv(provider.upper() + "_API_KEY"):
         raise HTTPException(503, f"{provider} is not configured. Choose offline OCR.")
-    return audit(store, file.filename, data, provider)
+    return audit(store, file.filename, data, provider, force)
 
 
 def sample_bytes(name):
@@ -114,8 +120,8 @@ def sample_bytes(name):
 
 
 @app.post("/api/audit/sample/{sample_name}")
-def sample(store: Store, sample_name: str):
-    return audit(store, sample_name, sample_bytes(sample_name))
+def sample(store: Store, sample_name: str, force: bool = False):
+    return audit(store, sample_name, sample_bytes(sample_name), force=force)
 
 
 def preview(data):

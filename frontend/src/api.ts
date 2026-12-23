@@ -53,8 +53,9 @@ async function send<T>(
   read: (response: Response) => Promise<T>,
 ): Promise<T> {
   const workspace = (localStorage.fiscalWorkspace ||= crypto.randomUUID());
-  // Receipt uploads are deduplicated by digest. Never replay a review decision.
-  const attempts = path.includes("/resolve") ? 1 : 2;
+  // Receipt uploads are deduplicated by digest. Never replay a review decision or a forced overwrite.
+  const attempts =
+    path.includes("/resolve") || path.includes("force=true") ? 1 : 2;
   for (let attempt = 1; ; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(

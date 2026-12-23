@@ -129,7 +129,7 @@ function Scanner({
       >
         <UploadCloud size={38} />
         <h2>Drop your invoice or click to upload</h2>
-        <p>Single-page PDF, PNG or JPG · Up to 12 MiB</p>
+        <p>PDF, PNG or JPG · Up to 12 MiB</p>
         <input type="file" accept="image/*,application/pdf" onChange={onFile} />
       </label>
       <div className="flex gap-4 items-center flex-wrap">
@@ -152,10 +152,12 @@ function Scanner({
 }
 function Detail({
   row,
+  rescan,
   d,
   resolve,
 }: {
   row: Run;
+  rescan: () => void;
   d: Dashboard;
   resolve: (edited: Invoice | null) => void;
 }) {
@@ -198,10 +200,19 @@ function Detail({
           {supplier(row)}{" "}
           <span className={label(row) + " badge"}>{label(row)}</span>
         </h2>
-        <p>
-          {row.provider} · {row.filename}{" "}
-          {row.duplicate ? "· Already audited" : ""}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 my-2">
+          <p>
+            {row.provider} · {row.filename}
+          </p>
+          {row.duplicate && (
+            <>
+              <span>Already audited</span>
+              <button type="button" className="primary" onClick={rescan}>
+                Re-Scan Fresh
+              </button>
+            </>
+          )}
+        </div>
         {row.validation.failure_reasons.map((s) => (
           <p className="text-red-700 my-2" key={s}>
             {s}
@@ -349,6 +360,7 @@ function App() {
     [scan, setScan] = useState<{ path: string; body?: FormData }>(),
     [step, progress] = useState(0),
     [version, bump] = useState(0);
+  const lastUpload = useRef<{ path: string; body?: FormData } | null>(null);
   const modal = useRef<HTMLDialogElement>(null);
   const demo = data?.total === 0 && !data.recent.length;
   const d = data && demo && page === 0 ? illustration(data) : data;
@@ -383,17 +395,33 @@ function App() {
   }
   async function audit(input: string | File, provider = "Offline") {
     fail("");
-    progress(0);
-    const form = new FormData(),
-      sample = typeof input === "string";
-
-    const path = sample ? "sample/" + input : "upload?provider=" + provider;
     setScan({ path: "" });
+    try {
+      if (typeof input === "string") {
+        await runAudit({ path: "sample/" + input });
+      } else {
+        const body = new FormData();
+        body.append("file", await compressPhoto(input));
+        await runAudit({ path: "upload?provider=" + provider, body });
+      }
+    } catch (e) {
+      fail(String(e));
+      setScan(undefined);
+    }
+  }
+  async function runAudit(
+    upload: { path: string; body?: FormData },
+    force = false,
+  ) {
+    const { path, body } = upload;
+    fail("");
+    progress(0);
+    setScan({ path: body ? "" : path, body });
     const timer = setInterval(() => progress((s) => Math.min(s + 1, 2)), 850);
     try {
-      if (!sample) form.append("file", await compressPhoto(input));
-      setScan({ path: sample ? path : "", body: sample ? undefined : form });
-      const r = await json("audit/" + path, form);
+      const query = force ? (body ? "&force=true" : "?force=true") : "";
+      const r = await json("audit/" + path + query, body ?? new FormData());
+      lastUpload.current = r.duplicate ? upload : null;
       open(r);
       refresh();
     } catch (e) {
@@ -431,6 +459,7 @@ function App() {
   }
   function close() {
     if (!scan) {
+      lastUpload.current = null;
       show(false);
       open(undefined);
       fail("");
@@ -573,9 +602,9 @@ function App() {
           <div className="p-6 max-w-lg">
             <h2>Using FiscalGuard ZW</h2>
             <p className="my-4">
-              Start with Sample Invoices or upload a single page in Live
-              Scanner. The demo overview clears after your first audit. Select a
-              row to inspect it and ask Tax Copilot about the result.
+              Start with Sample Invoices or upload one receipt in Live Scanner.
+              The demo overview clears after your first audit. Select a row to
+              inspect it and ask Tax Copilot about the result.
             </p>
             <p>
               Review flagged invoices in Exception Triage. Only approved records
@@ -616,10 +645,13 @@ function App() {
             ))}
           </div>
         )}
-        {active && d && (
+        {active && !scan && d && (
           <Detail
             key={active.id + "-" + active.revision}
             row={active}
+            rescan={() =>
+              lastUpload.current && runAudit(lastUpload.current, true)
+            }
             d={active.id > 0 ? data! : d}
             resolve={resolve}
           />

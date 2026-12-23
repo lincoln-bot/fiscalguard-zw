@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from src.errors import AuditConflict
 from src.extractor import extract_invoice, is_sample
 from src.schemas import ExtractedInvoice
 from src.validator import validate_invoice
@@ -61,34 +62,45 @@ class Ledger:
         )
 
     def audit(
-        self, name: str, data: bytes, provider: str = "Offline"
+        self, name: str, data: bytes, provider: str = "Offline", *, force: bool = False
     ) -> tuple[int, bool]:
         digest = file_hash(data)
         with self.connect() as db:
             existing = db.execute(
-                "SELECT id FROM invoices WHERE workspace=? AND digest=?",
+                "SELECT id,revision FROM invoices WHERE workspace=? AND digest=?",
                 (self.workspace, digest),
             ).fetchone()
-            if existing:
+            if existing and not force:
                 return existing[0], True
         # Avoid holding the writer lock during OCR or a remote request.
         inv = extract_invoice(data, provider)
         if is_sample(data):
             provider = "Demo"
-        elif inv._offline_fallback:
-            provider = "Offline"
         result = validate_invoice(inv)
         with self.connect() as db:
-            cur = db.execute(
-                "INSERT INTO invoices(workspace,digest,filename,source,provider,state) VALUES(?,?,?,?,?,'PENDING') ON CONFLICT(workspace,digest) DO NOTHING",
-                (self.workspace, digest, name, data, provider),
-            )
-            if not cur.rowcount:
-                return db.execute(
-                    "SELECT id FROM invoices WHERE workspace=? AND digest=?",
-                    (self.workspace, digest),
-                ).fetchone()[0], True
-            id = cur.lastrowid
+            if existing:
+                id = existing["id"]
+                cur = db.execute(
+                    """UPDATE invoices SET filename=?,provider=?,state='PENDING',
+                       extracted=NULL,validation=NULL,revision=revision+1,updated_at=CURRENT_TIMESTAMP
+                       WHERE workspace=? AND id=? AND revision=?""",
+                    (name, provider, self.workspace, id, existing["revision"]),
+                )
+                if not cur.rowcount:
+                    raise AuditConflict(
+                        "Receipt changed during re-scan. Refresh and review the latest audit."
+                    )
+            else:
+                cur = db.execute(
+                    "INSERT INTO invoices(workspace,digest,filename,source,provider,state) VALUES(?,?,?,?,?,'PENDING') ON CONFLICT(workspace,digest) DO NOTHING",
+                    (self.workspace, digest, name, data, provider),
+                )
+                if not cur.rowcount:
+                    return db.execute(
+                        "SELECT id FROM invoices WHERE workspace=? AND digest=?",
+                        (self.workspace, digest),
+                    ).fetchone()[0], True
+                id = cur.lastrowid
             self.record(db, id)
             db.execute(
                 "UPDATE invoices SET state='EXTRACTED',extracted=? WHERE id=?",

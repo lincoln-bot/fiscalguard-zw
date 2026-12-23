@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Money = Annotated[float, Field(ge=0, le=1e12)]
 
@@ -46,8 +46,6 @@ class ExtractedInvoice(StrictModel):
     total_amount: Money
     confidence_score: float = Field(default_factory=float, ge=0, le=1)
     qr_payload_raw: str | None = None
-
-    _offline_fallback: bool = PrivateAttr(default=False)
 
     @field_validator("currency", mode="before")
     @classmethod

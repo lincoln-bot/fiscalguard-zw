@@ -154,7 +154,10 @@ def test_vision(client, monkeypatch, provider):
     assert "Harare Hardware" in client.get("/api/ledger/export").text
 
 
-def test_offline_fallback_and_duplicate(client, monkeypatch):
+@pytest.mark.parametrize(
+    "code, reason", [(429, "Rate Limit"), (401, "Invalid API Key")]
+)
+def test_vision_failure_never_cached(client, monkeypatch, code, reason):
     from unittest.mock import patch
 
     import httpx
@@ -163,31 +166,27 @@ def test_offline_fallback_and_duplicate(client, monkeypatch):
 
     monkeypatch.setenv("OPENAI_API_KEY", "mock")
     monkeypatch.setenv("OPENAI_MODEL", "primary")
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
     image = io.BytesIO()
     Image.new("RGB", (100, 100)).save(image, "JPEG")
     path = "/api/audit/upload?provider=OpenAI"
     files = {"file": ("phone.jpg", image.getvalue())}
-    response = httpx.Response(429, request=httpx.Request("POST", "https://example.org"))
-    busy = APIStatusError("busy", response=response, body=None)
+    response = httpx.Response(
+        code, request=httpx.Request("POST", "https://example.org")
+    )
+    busy = APIStatusError("sensitive data", response=response, body=None)
     with (
         patch("openai.OpenAI") as sdk,
-        patch("pytesseract.image_to_string", return_value="Total: ZWG 11.50"),
+        patch("pytesseract.image_to_string") as ocr,
     ):
         api = sdk.return_value.__enter__.return_value
-        api.responses.parse.side_effect = api.chat.completions.create.side_effect = busy
-        row = client.post(path, files=files).json()
-        assert api.responses.parse.call_count == 1
-        assert api.chat.completions.create.call_count == 2
-        assert row["state"] == "FLAGGED"
-        assert row["provider"] == "Offline"
-        assert "Offline" in row["status_note"]
-        assert row["audit_summary"]["recommended_action"]
-        duplicate = client.post(path, files=files).json()
-        assert (
-            duplicate["duplicate"]
-            and duplicate["audit_summary"] == row["audit_summary"]
-        )
+        api.chat.completions.create.side_effect = busy
+        result = client.post(path, files=files)
+        assert result.status_code == code
+        assert result.json() == {"detail": f"OpenRouter API Error: {code} {reason}"}
+        assert api.chat.completions.create.call_count == 3
+        ocr.assert_not_called()
+    assert client.get("/api/ledger").json() == []
 
 
 def test_json_errors(client, monkeypatch):
@@ -203,3 +202,125 @@ def test_json_errors(client, monkeypatch):
         response = safe.get("/api/dashboard")
     assert response.status_code == 500
     assert "private details" not in response.json()["detail"]
+
+
+def receipt_pdf(count):
+    import pymupdf
+
+    with pymupdf.open() as pdf:
+        for i in range(count):
+            page = pdf.new_page(width=144, height=216 + i * 72)
+            page.insert_text((12, 20), f"Receipt page {i + 1}")
+        return pdf.tobytes()
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_vision_pdf_pages(client, monkeypatch, count):
+    import base64
+    from unittest.mock import patch
+
+    from PIL import Image
+
+    from src.schemas import ExtractedInvoice
+
+    monkeypatch.setenv("OPENAI_API_KEY", "mock")
+    monkeypatch.setenv("OPENAI_MODEL", "primary")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    files = {"file": ("receipt.pdf", receipt_pdf(count))}
+    with patch("openai.OpenAI") as sdk:
+        call = sdk.return_value.__enter__.return_value.responses.parse
+        call.return_value.output_parsed = ExtractedInvoice.model_validate(
+            TRUTH["01-USD-valid.pdf"]["invoice"]
+        )
+        response = client.post("/api/audit/upload?provider=OpenAI", files=files)
+        assert response.status_code == 200, response.text
+        images = call.call_args.kwargs["input"][0]["content"][1:]
+    assert len(images) == count
+    for i, part in enumerate(images):
+        mime, encoded = part["image_url"].split(",")
+        assert mime == "data:image/png;base64"
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as page:
+            assert page.mode == "RGB" and page.format == "PNG"
+            assert page.size == (400, 600 + i * 200)
+            assert page.info["dpi"] == pytest.approx((200, 200), abs=0.01)
+            assert page.getextrema()[0][0] < 255
+
+
+def test_force_refresh_keeps_id_and_previous_result_on_error(client, monkeypatch):
+    from unittest.mock import patch
+
+    from google.genai.errors import APIError
+
+    monkeypatch.setenv("GEMINI_API_KEY", "mock")
+    files = {"file": ("receipt.pdf", receipt_pdf(2))}
+    first = client.post("/api/audit/upload", files=files).json()
+    assert first["state"] == "FLAGGED"
+    path = "/api/audit/upload?provider=Gemini"
+    with patch("google.genai.Client") as sdk:
+        call = sdk.return_value.__enter__.return_value.models.generate_content
+        cached = client.post(path, files=files).json()
+        assert cached["duplicate"] and cached["id"] == first["id"]
+        call.assert_not_called()
+        call.side_effect = APIError(503, {"error": {"message": "Unavailable"}})
+        failed = client.post(path + "&force=true", files=files)
+        assert failed.status_code == 503
+        assert failed.json()["detail"] == "Gemini API Error: 503 Unavailable"
+        assert call.call_count == 2
+        assert client.post(path, files=files).json() == cached
+        call.side_effect = None
+        call.return_value.text = json.dumps(TRUTH["01-USD-valid.pdf"]["invoice"])
+        row = client.post(path + "&force=true", files=files).json()
+        assert len(call.call_args.kwargs["contents"]) == 3
+        assert call.call_args.kwargs["contents"][1].inline_data.mime_type == "image/png"
+    assert not row["duplicate"]
+    assert row["id"] == first["id"] and row["revision"] == first["revision"] + 1
+    assert row["provider"] == "Gemini" and row["state"] == "APPROVED"
+    assert row["extracted"]["currency"] == "USD"
+    assert len(client.get("/api/ledger").json()) == 1
+    assert client.post(path, files=files).json()["revision"] == row["revision"]
+
+
+def test_force_refresh_preserves_concurrent_review(client, monkeypatch):
+    from src import ingest
+
+    name = "09-USD-missing-device.pdf"
+    original = run(client, name)
+    extract = ingest.extract_invoice
+
+    def concurrent_review(data, provider):
+        result = client.post(
+            f"/api/exceptions/{original['id']}/resolve",
+            json={"revision": original["revision"], "edited": None},
+        )
+        assert result.status_code == 200
+        return extract(data, provider)
+
+    monkeypatch.setattr(ingest, "extract_invoice", concurrent_review)
+    response = client.post("/api/audit/sample/" + name + "?force=true")
+    assert response.status_code == 409
+    assert client.get("/api/ledger").json()[0]["state"] == "REJECTED"
+
+
+def test_blank_vision_responses_do_not_replace_audit(client, monkeypatch):
+    from unittest.mock import patch
+
+    from src.extractor import offline
+
+    monkeypatch.setenv("OPENAI_API_KEY", "mock")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OPENAI_MODEL", "primary")
+    files = {"file": ("receipt.pdf", receipt_pdf(1))}
+    path = "/api/audit/upload?provider=OpenAI"
+    with patch("openai.OpenAI") as sdk:
+        call = sdk.return_value.__enter__.return_value.chat.completions.create
+        message = call.return_value.choices[0].message
+        message.content = json.dumps(TRUTH["01-USD-valid.pdf"]["invoice"])
+        original = client.post(path, files=files).json()
+        assert original["state"] == "APPROVED"
+        message.content = offline("").model_dump_json()
+        failed = client.post(path + "&force=true", files=files)
+        assert failed.status_code == 502
+        assert "empty or invalid" in failed.json()["detail"]
+        assert call.call_count == 4
+        cached = client.post(path, files=files).json()
+        assert cached == {**original, "duplicate": True}
