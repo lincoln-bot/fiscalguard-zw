@@ -124,7 +124,7 @@ def audit_summary(
         return summary(
             "Receipt needs manual review",
             "The scan did not reliably capture the receipt. Payment and VAT amounts are unconfirmed.",
-            "Upload a clearer photo or verify all fields and line items in Exception Triage.",
+            "Upload a clearer photo or verify all fields and line items in the work queue.",
         )
     if any("verification code" in e for e in errors):
         return summary(
@@ -144,19 +144,19 @@ def audit_summary(
         return summary(
             "Check the supplier TIN",
             "The supplier tax number is missing or invalid. The VAT claim may be rejected.",
-            "Verify the ten digits in Exception Triage or request a corrected receipt.",
+            "Verify the ten digits in the work queue or request a corrected receipt.",
         )
     if errors[0].startswith("Extraction confidence"):
         return summary(
             "Check the scan against the original",
             "Some details were hard to read. Confirm the payment and VAT amounts before posting.",
-            "Review every field in Exception Triage or upload a clearer photo.",
+            "Review every field in the work queue or upload a clearer photo.",
         )
     return summary(
         "Review before posting",
         errors[0].partition(". ")[0].rstrip(".")
         + ". Hold payment and any VAT claim until verified.",
-        "Compare the flagged fields with the receipt in Exception Triage and correct any transcription errors.",
+        "Compare the flagged fields with the receipt in the work queue and correct any transcription errors.",
     )
 
 

@@ -67,9 +67,9 @@ def test_review(client):
     assert client.get("/api/exceptions").json()[0]["id"] == r["id"]
     path = f"/api/exceptions/{r['id']}/resolve"
     inv = r["extracted"]
+    review = {"edited_by": "Tariro", "reason": "Checked original", "edited": inv}
     assert (
-        client.post(path, json={"revision": 0, "edited": inv}).json()["state"]
-        == "FLAGGED"
+        client.post(path, json={**review, "revision": 0}).json()["state"] == "FLAGGED"
     )
     inv.update(
         vat_amount=11.55,
@@ -77,7 +77,7 @@ def test_review(client):
         qr_payload_raw="fake",
         supplier_name="=SUM(A1)",
     )
-    result = client.post(path, json={"revision": 1, "edited": inv}).json()
+    result = client.post(path, json={**review, "revision": 1}).json()
     assert result["state"] == "MANUALLY_APPROVED"
     assert result["extracted"]["qr_payload_raw"] != "fake"
     assert client.post(path, json={"revision": 1, "edited": None}).status_code == 409

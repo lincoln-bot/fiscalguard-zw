@@ -137,6 +137,8 @@ def period_snapshot(store, period, schedule=None):
 
 
 def period_report(store, period, schedule=None):
+    if schedule is None:
+        schedule = tarms.schedule_for(store, period)
     receipts, items = period_snapshot(store, period, schedule)
     first = date.fromisoformat(period + "-01")
     zero = dict.fromkeys(SUPPORTED_CURRENCIES, Decimal(0))
@@ -163,6 +165,7 @@ def period_report(store, period, schedule=None):
     total = len(receipts)
     return {
         "period": period,
+        "schedule_imported": bool(schedule),
         "total": total,
         "counts": counts,
         "percentages": {
@@ -212,7 +215,8 @@ def audit(store, name, data, provider="Offline", force=False):
         raise HTTPException(
             502, "Extraction failed. Check your provider or try offline OCR."
         ) from exc
-    return dict(**lookup(store, id), duplicate=duplicate)
+    record = lookup(store, id)
+    return dict(**record, duplicate=duplicate, period=tarms.receipt_period(record))
 
 
 def read_upload(file):
@@ -288,16 +292,21 @@ def exceptions(store: Store):
 
 
 class Review(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     revision: int = Field(ge=0)
     edited: ExtractedInvoice | None
-    edited_by: str = "unspecified"
-    reason: str = "Manual review"
+    edited_by: str = Field(default="unspecified", min_length=1)
+    reason: str = Field(default="Manual review", min_length=1)
 
 
 @api.post("/exceptions/{id}/resolve")
 def resolve(store: Store, id: int, review: Review):
     lookup(store, id)
+    if (
+        review.edited is not None
+        and not {"edited_by", "reason"} <= review.model_fields_set
+    ):
+        raise HTTPException(422, "Include the reviewer name and reason for the edit.")
     try:
         store.review(
             id,
@@ -308,7 +317,8 @@ def resolve(store: Store, id: int, review: Review):
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    return lookup(store, id)
+    record = lookup(store, id)
+    return dict(**record, period=tarms.receipt_period(record))
 
 
 @api.get("/ledger/export")
@@ -349,6 +359,11 @@ def export(store: Store, samples: bool = False):
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@api.get("/ledger/{id}")
+def receipt(store: Store, id: int):
+    return lookup(store, id)
 
 
 @api.post("/tarms/import")

@@ -175,6 +175,7 @@ class Ledger:
                 inv = ExtractedInvoice.model_validate(edited.model_dump())
                 original = ExtractedInvoice.model_validate_json(extracted)
                 inv.qr_payload_raw = original.qr_payload_raw
+                inv.confidence_score = original.confidence_score
                 before = original.model_dump()
                 for field, value in inv.model_dump().items():
                     if value == before[field]:

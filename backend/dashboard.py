@@ -37,12 +37,12 @@ def summary(rows, days):
         str(today - timedelta(days=i)): dict.fromkeys(SUPPORTED_CURRENCIES, Decimal(0))
         for i in reversed(range(days))
     }
-    counts = dict.fromkeys(["Approved", "Flagged", "Pending", "Rejected"], 0)
+    counts = dict.fromkeys(["Passed checks", "Flagged", "Pending", "Rejected"], 0)
     protected = dict.fromkeys(SUPPORTED_CURRENCIES, Decimal(0))
     risk = protected.copy()
     for row in rows:
         state = row["state"]
-        label = "Approved" if state in APPROVED else state.title()
+        label = "Passed checks" if state in APPROVED else state.title()
         counts[label] += 1
         inv = row["extracted"]
         currency = inv["currency"]

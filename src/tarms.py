@@ -218,7 +218,28 @@ def _receipt_keys(inv):
 def _decision(row, entry, ambiguous):
     inv = row["extracted"]
     if row["state"] not in APPROVED:
-        return "Needs review", "Receipt checks failed", "Review"
+        reasons = row["validation"]["failure_reasons"]
+        for key, label in (
+            ("buyer_tin", "buyer TIN"),
+            ("supplier_tin", "supplier TIN"),
+            ("device_id", "device ID"),
+            ("fiscal_day", "fiscal day"),
+            ("receipt_counter", "receipt counter"),
+            ("verification_code", "verification code"),
+        ):
+            prefix = "Missing or invalid " + label.lower()
+            if not inv.get(key) and any(
+                reason.startswith(prefix) for reason in reasons
+            ):
+                return "Needs review", "Missing " + label, "Request new invoice"
+        problem = (
+            reasons[0].partition(". ")[0].rstrip(".")
+            if reasons
+            else "Receipt checks failed"
+        )
+        if problem.startswith("Extraction confidence"):
+            problem = "Low extraction confidence"
+        return "Needs review", problem, "Review"
     if ambiguous:
         return "At risk", "Ambiguous schedule match", "Review"
     if entry is None:
@@ -257,6 +278,7 @@ def reconcile(receipts, schedule):
                 **{field: inv.get(field) for field in HEADERS},
                 "invoice_id": row["id"],
                 "tarms_vat": entry["vat_amount"] if entry else None,
+                "tarms_currency": entry["currency"] if entry else None,
                 "category": category,
                 "problem": problem,
                 "next_action": action,

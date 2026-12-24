@@ -1,8 +1,8 @@
 # 🛡️ FiscalGuard ZW
 
-**FiscalGuard ZW automates supplier invoice reconciliation and local ZIMRA FDMS compliance checks for Zimbabwean SMEs.** It helps finance teams protect input VAT recovery and prepare for ITF263 tax clearance by flagging missing fiscal details, currency errors and inconsistent totals before posting.
+**FiscalGuard ZW helps Zimbabwean finance teams reconcile supplier receipts against a monthly TaRMS input tax schedule.** The Accountant Work Queue separates USD and ZiG, highlights missing fiscal details and shows the next action for each invoice.
 
-![Tests](https://img.shields.io/badge/pytest-134%20passed-16803c)
+![Tests](https://img.shields.io/badge/pytest-203%20passed-16803c)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688)
 ![React + Vite + Tailwind](https://img.shields.io/badge/React%20%2B%20Vite%20%2B%20Tailwind-155e75)
@@ -12,32 +12,34 @@
 
 ## Live demo & architecture
 
-<!-- Replace the three destinations below with the Vercel URL, Render URL ending in /docs and walkthrough URL. -->
 | Live Web App / PWA | Interactive FastAPI Docs (`/docs`) | Demo Walkthrough |
 | --- | --- | --- |
-| Vercel URL pending · [Local app](http://localhost:5173) | Render URL pending · [Local docs](http://127.0.0.1:8100/docs) | Video URL pending · [Try two invoices](#demo-walkthrough) |
+| [Local app](http://localhost:5173) | [Local docs](http://127.0.0.1:8100/docs) | [Watch the queue](assets/fiscalguard_demo.mp4) · [Try two invoices](#demo-walkthrough) |
 
 [Architecture](#architecture) · [Verified results](#verified-results) · [Quickstart](#local-quickstart) · [API reference](docs/api.md) · [Deployment](docs/deployment.md)
 
 ## Why invoice matching matters
 
-A printed receipt can balance even when the supplier has left off the fiscal device ID. Without a matching fiscal record in ZIMRA’s Fiscalisation Data Management System (FDMS), a buyer may lose an input VAT deduction when reconciling records for TaRMS. Mixing USD and ZiG amounts in a spreadsheet can hide the shortfall. Unresolved filing or payment discrepancies can also complicate ITF263 tax clearance.
+A printed receipt can balance even when the supplier has left off the fiscal device ID. Without a matching fiscal record in ZIMRA’s Fiscalisation Data Management System (FDMS), a buyer may lose an input VAT deduction when reconciling records for TaRMS. Mixing USD and ZiG amounts in a spreadsheet can hide the shortfall.
 
 For example, [sample 01](data/sample_invoices/01-USD-valid.pdf) records **USD 41.00 net + USD 6.15 VAT = USD 47.15**. The ledger keeps that VAT separate from ZiG. A missing device ID would send the receipt to review even if every amount balanced.
 
-> **Scope** — `APPROVED` means the receipt passed local checks. FiscalGuard has no live FDMS or TaRMS connection and cannot authenticate QR signatures, establish VAT eligibility or issue tax clearance. The [screening profile](src/config.py) uses 15% VAT. Confirm the applicable rate and rules for the invoice date before claiming.
+> **Scope** — **Passed checks** describes local validation. **Ready to claim** also requires a unique match in the imported schedule, compatible currency and a VAT difference of at most 0.05. FiscalGuard has no live FDMS or TaRMS connection. It cannot authenticate QR signatures, determine legal eligibility or submit claims. Confirm the applicable rules for each invoice date.
 
 ## Demo walkthrough
 
-After [local setup](#local-quickstart), open **Sample Invoices**. No provider key is required.
+After [local setup](#local-quickstart), use a separate browser profile for samples. They count toward the monthly totals. No provider key is needed.
 
-1. Run `01-USD-valid.pdf`. Inspect the approved amounts in **Ledger**. Repeat the audit to see the same record reused.
-2. Run `09-USD-missing-device.pdf`. In **Exception Triage**, compare the flagged fields with the original.
-3. For this fictional exercise, enter device ID `30009` and choose **Save & revalidate**. The record becomes `MANUALLY_APPROVED` and qualifies for **Sample CSV**. For a real omission, request a corrected supplier receipt.
+1. Choose VAT period `2025-10`. Under **Add receipts**, select [sample 01](data/sample_invoices/01-USD-valid.pdf) and [sample 09](data/sample_invoices/09-USD-missing-device.pdf). Choose **Offline OCR** and **Process receipts**.
+2. Use **Import TaRMS** with the [example CSV](docs/api.md#monthly-tarms-reconciliation). Sample 01 moves from **At risk** to **Ready to claim** with USD 6.15 VAT.
+3. Open **Request new invoice** for sample 09. Compare the missing device ID with the original and copy the supplier message. Correct only transcription errors, giving a reviewer name and reason.
+4. Choose **Export schedule** to download the entire period as CSV or Excel, including unresolved rows.
 
 ## Architecture
 
 ### Ingestion and review
+
+The original diagrams show the audit path and internal status names. The historical `FG1` sample branch is retired. Samples now use PDF text or OCR and separate QR decoding. Monthly reconciliation runs after local validation and includes exceptions in the schedule export.
 
 ```mermaid
 flowchart LR
@@ -95,12 +97,12 @@ sequenceDiagram
 | Decision | Implementation |
 | --- | --- |
 | Separate transcription from validation | [The extractor](src/extractor.py) replaces any model-supplied QR value with the local `pyzbar` result. [Pydantic v2](src/schemas.py) rejects unexpected fields and invalid types. [Python rules](src/validator.py) recompute amounts with `Decimal` and half-up cent rounding. |
-| Screen fiscal identifiers | Require a 10-digit supplier TIN, a 1–10 digit device ID, positive fiscal day and receipt counter up to nine digits, and an 8–32 character alphanumeric verification code after removing spaces and hyphens. All-zero identifiers fail. A decoded nonempty, non-`FG1:` QR can replace only the code check. |
-| Reconcile retail receipts | Map `$`, `US$` and `USD` to USD, and `ZiG` or `ZWG` to ZiG without currency conversion. Compare each printed line to the closer of net and VAT-inclusive prices, allowing 0.10 for POS rounding. Check the subtotal against net or printed lines. |
-| Handle mixed VAT | Standard lines use 15%. Zero-rated and exempt lines contribute no taxable base. Regular subtotal, VAT and grand total checks allow 0.02. Mixed receipts allow 0.05 on the grand total. When a lower VAT amount balances within that tolerance, the engine skips the full-rate VAT comparison. |
-| Keep reviewers in control | Missing supplier, invoice number or lines, an invalid date or confidence below 0.85 triggers review. Edited invoices pass through the same rules. [Revision checks](src/ingest.py) prevent stale edits from overwriting another review. |
-| Avoid repeat processing | A unique SQLite key pairs workspace and SHA-256 digest. Renamed identical uploads reuse the audit. **Re-Scan Fresh** preserves history. Different photos of the same purchase still require a duplicate check. |
-| Support mobile capture | The [React interface](frontend/src/main.tsx) uses Tailwind and Framer Motion and requests the rear camera. For photos over 1.5 MiB, the [client](frontend/src/api.ts) tries a 1,600-pixel JPEG at 85% quality and sends it only if smaller. The installed PWA caches the app shell. Audits and ledger access require FastAPI connectivity. |
+| Screen fiscal identifiers | Check supplier TIN, device ID, fiscal day, receipt counter and verification code. Tax invoices also require a buyer name and ten-digit buyer TIN. A valid FDMS QR matching the printed device and counter can stand in for an absent verification code. |
+| Reconcile retail receipts | Map `$`, `US$` and `USD` to USD and `ZiG` or `ZWG` to ZiG. Preserve credit note signs. [TaRMS matching](src/tarms.py) uses supplier TIN and the supplied invoice number or receipt counter. When both identifiers appear, both must agree. |
+| Handle mixed VAT | The [screening profile](src/config.py) uses 15% before 1 January 2026 and 15.5% from that date. Zero-rated and exempt lines contribute no taxable base. VAT must match to the cent. |
+| Keep reviewers in control | Low extraction confidence (below 0.85) triggers review. Corrections preserve the original confidence and QR payload. [Revision checks and field history](src/ingest.py) guard against stale edits and record who changed each value and why. |
+| Avoid repeat processing | SQLite reuses identical uploads by workspace and SHA-256. A matching supplier TIN, device ID and receipt counter can also identify a duplicate. Explicit reprocessing keeps the audit history. |
+| Support mobile capture | The [React interface](frontend/src/main.tsx) supports camera capture. For photos over 1.5 MiB, the [client](frontend/src/api.ts) tries a 1,600-pixel JPEG at 85% quality and sends it only if smaller. The installed PWA caches the app shell. Receipt processing and the queue require API connectivity. |
 
 ## Verified results
 
@@ -108,15 +110,15 @@ Measured on Python 3.12.14 with the [test suite](tests/), six PDFs and six PNGs 
 
 | Check | Observed | Rate |
 | --- | ---: | ---: |
-| pytest suite, including the pipeline evaluation | 134/134 passed | 100% |
-| `src/validator.py` statement coverage | 98/98 | 100% |
-| `src/validator.py` branch coverage | 44/44 | 100% |
-| Synthetic QR payload recovered | 12/12 | 100% |
-| Exact invoice fields excluding raw QR | 12/12 | 100% |
+| pytest suite, including the pipeline evaluation | 203/203 passed | 100% |
+| `src/validator.py` statement coverage | 139/139 | 100% |
+| `src/validator.py` branch coverage | 68/68 | 100% |
+| Nonempty QR payload recovered | 10/12 | 83.3% |
+| Exact invoice fields excluding raw QR and confidence | 11/12 | 91.7% |
 | Decision agreement | 12/12 | 100% |
-| Expected approvals / expected flags | 6/6 and 6/6 | 100% |
+| Expected passes / expected flags | 6/6 and 6/6 | 100% |
 
-[The evaluation](tests/eval_pipeline.py) audits the files through a temporary SQLite ledger before comparing results. Byte-identical samples carry structured fields and simulated confidence in `FG1:` QR codes. These results measure fixture decoding and rule execution. Real-world OCR, live model accuracy and fiscal authenticity remain unmeasured. Provider tests use mocks.
+[The evaluation](tests/eval_pipeline.py) processes the twelve synthetic files through a temporary SQLite ledger. The blurry sample lost its line items and was flagged as expected. These results cover the bundled fixtures only. Real-world OCR, live model performance and fiscal authenticity remain unmeasured. Provider tests use mocks.
 
 ```bash
 pytest -q
@@ -138,13 +140,12 @@ fiscalguard-zw/
 |   |-- validator.py           Arithmetic, fiscal rules and explanations
 |   |-- ingest.py              SQLite transactions and review history
 |   |-- generate_samples.py    Synthetic invoice generator
-|   |-- app.py                 Streamlit prototype
-|   `-- ui/                    Streamlit views and assets
+|   `-- tarms.py               Monthly schedule matching and export
 |-- backend/
 |   |-- dashboard.py           Reporting and ledger summaries
 |   `-- Dockerfile             Render API image
 |-- frontend/
-|   |-- src/                   main.tsx, api.ts, Overview.tsx, InstallApp.tsx
+|   |-- src/                   Work queue, uploads, receipt review and PWA install
 |   |-- public/                Install icons
 |   `-- vite.config.ts         PWA cache and local API proxy
 |-- data/
@@ -179,7 +180,7 @@ cd frontend
 npm install && npm run dev
 ```
 
-Open [the app](http://localhost:5173) or [Swagger UI](http://127.0.0.1:8100/docs). Run `npm run build` in `frontend/` to type-check and generate the PWA. The original Streamlit prototype runs separately with `streamlit run src/app.py` from the root.
+Open [the app](http://localhost:5173) or [Swagger UI](http://127.0.0.1:8100/docs). Run `npm run build` in `frontend/` to type-check and generate the PWA.
 
 ## Configuration and provider fallback
 
@@ -187,6 +188,7 @@ Supply backend values in the server environment. A root `.env` is not loaded aut
 
 | Variable | Where | Purpose |
 | --- | --- | --- |
+| `APP_ADMIN_SECRET` | FastAPI | Optional bearer secret. Use a trusted authenticating proxy for the browser client when enabled |
 | `OPENAI_API_KEY` | FastAPI | Credential for the selected OpenAI-compatible service |
 | `OPENAI_BASE_URL` | FastAPI | Service endpoint, e.g. `https://api.groq.com/openai/v1`. Omit for native OpenAI |
 | `OPENAI_MODEL` | FastAPI | First model to try on that endpoint |
@@ -194,16 +196,18 @@ Supply backend values in the server environment. A root `.env` is not loaded aut
 | `FISCALGUARD_DB` | FastAPI | SQLite path, default `fiscalguard.db` |
 | `VITE_API_URL` | Vite | API origin without trailing slash or `/api`. Unset uses the local proxy in development |
 
-**Live Scanner** defaults to `Offline`. Choosing a remote provider sends rendered receipt images to that service. The following model IDs reflect code configuration. Availability depends on the provider and account.
+**Privacy and consent** — Review applicable POTRAZ data protection requirements and obtain user consent before sharing personal or tax data. **Add receipts** defaults to **Offline OCR**, which processes uploads on the FiscalGuard server. External AI requires explicit consent for the selected files and provider. Rendered pages may contain names, TINs and financial details.
+
+The following model IDs reflect code configuration. Availability depends on the provider and account.
 
 | Selection | Extraction order |
 | --- | --- |
-| Offline | Embedded PDF text, then Tesseract if text is absent. Non-sample receipts require review |
-| Gemini | `gemini-3.8-flash` then `gemini-2.5-flash` |
-| OpenAI with Groq | Configured model if set, then `qwen/qwen3.8-27b` unless already tried |
+| Offline | Embedded PDF text, then Tesseract if text is absent. Non-sample receipts stay below the confidence threshold even after field edits. To retry with external AI, select the original file again and enable reprocessing with consent |
+| Gemini | `gemini-3.8-flash` |
+| OpenAI with Groq | Configured model if set, then `qwen/qwen3.8-27b` unless already tried. Falls back to Gemini if configured |
 | OpenAI with OpenRouter | `https://openrouter.ai` expands to `/api/v1`. After any configured model, try `google/gemma-3-27b-it:free` and `mistralai/mistral-small-3.1-24b-instruct:free`, skipping duplicates |
 | Native OpenAI or another compatible endpoint | Configured model or `gpt-4.1-mini`. Requires structured Responses API support |
 
-Exhausted retries leave the ledger unchanged. Select **Offline** to retry locally. See [API behavior and limits](docs/api.md).
+Exhausted retries leave the ledger unchanged. Select **Offline OCR** to retry locally. See [API behavior and limits](docs/api.md).
 
 **Deployment boundary** — Use synthetic data on public demos. The workspace key grants access to unencrypted receipts. Before using client data, add authentication, authorization, durable protected storage, retention controls and provider access limits. Review the [deployment checklist](docs/deployment.md).

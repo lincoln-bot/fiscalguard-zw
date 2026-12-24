@@ -33,9 +33,10 @@ The first response includes `state`, `extracted`, `validation`, `audit_summary`,
 | POST | `/api/tarms/import?period=2025-10` | Multipart `file` containing a TaRMS Input Tax schedule. Returns the monthly dashboard |
 | GET | `/api/tarms/export?period=2025-10&format=xlsx` | Reconciled schedule with both VAT amounts, category, problem and next action. Formats are `csv` (default) and `xlsx` |
 | GET | `/api/ledger` | Saved invoices in the workspace |
-| GET | `/api/ledger/export` | Approved and manually approved invoices as CSV. Use `?samples=true` for approved samples only |
+| GET | `/api/ledger/export` | CSV of receipts that passed local checks. Use `?samples=true` for samples only |
+| GET | `/api/ledger/{id}` | One saved receipt with its full extraction, revision and validation errors |
 | GET | `/api/exceptions` | Records in `FLAGGED` state |
-| POST | `/api/exceptions/{id}/resolve` | JSON with current `revision` and `edited` containing the full [invoice](../src/schemas.py) or `null` to reject |
+| POST | `/api/exceptions/{id}/resolve` | JSON with current `revision` and `edited` containing the full [invoice](../src/schemas.py) or `null` to reject. Edits require nonblank `edited_by` and `reason` |
 
 ## Monthly TaRMS reconciliation
 
@@ -50,10 +51,10 @@ supplier_tin,invoice_number,receipt_counter,vat_amount,currency,invoice_date
 
 A successful import replaces just that workspace's schedule for the month. Invalid uploads leave the previous schedule intact. The dashboard and export reconcile again after new scans or reviews.
 
-`GET /api/dashboard?period=2025-10` returns reconciled `items` and separate USD and ZiG totals for the full invoice month. Undated exceptions use their Harare intake month. The `days` parameter does not shorten a selected month.
+`GET /api/dashboard?period=2025-10` returns `schedule_imported`, reconciled `items` and separate USD and ZiG totals for the full invoice month. Undated exceptions use their Harare intake month. The `days` parameter does not shorten a selected month.
 
-- `ready_to_claim` includes approved receipts with a unique match and a VAT difference of at most 0.05.
-- `at_risk` (also `risk`) includes approved receipts with missing, ambiguous or differing matches.
+- `ready_to_claim` includes receipts that passed checks with a unique match and a VAT difference of at most 0.05.
+- `at_risk` (also `risk`) includes receipts that passed checks but have missing, ambiguous or differing matches.
 - `needs_review` includes receipts awaiting local review. Rejected receipts and schedule-only entries contribute nothing to these totals.
 
 Saved demo receipts participate in reconciliation. Use a separate workspace for demos.
@@ -61,10 +62,10 @@ Saved demo receipts participate in reconciliation. Use a separate workspace for 
 ## Failure and retry behavior
 
 - Both audit routes accept `?force=true` to reprocess identical bytes. A successful re-scan keeps the ID and history and increments the revision. A failed extraction leaves the prior record intact.
-- A review preserves the original QR payload. Revalidation yields `MANUALLY_APPROVED` or `FLAGGED`. Rejection yields `REJECTED`. On a stale revision (`409`), reload the record before retrying.
+- A review preserves the original QR payload and extraction confidence. Revalidation yields `MANUALLY_APPROVED` or `FLAGGED`. Rejection yields `REJECTED`. On a stale revision (`409`), reload the record before retrying.
 - Upload one unlocked PDF or single PNG/JPEG per request. The API rejects uploads over 12 MiB (`413`) and unsupported signatures (`415`). Rendering limits are 16 megapixels after image decoder reduction and 24 megapixels for the combined PDF canvas at 200 DPI.
 - An unconfigured remote provider returns `503`. If model attempts fail, the API surfaces the provider error or `502`. Choose `Offline` explicitly to retry with local extraction.
 
 ## Reporting
 
-The overview starts with illustrative data. Saved samples count toward dashboard totals, so use a separate browser profile for demos. The VAT chart groups approvals by original audit day in Harare. The ledger separates demo and regular CSV exports. Preserve identifiers as text when mapping exports to accounting software.
+The Accountant Work Queue uses the monthly dashboard. Schedule exports include all reconciled rows for that period, regardless of the active table filters. The legacy dashboard without a period groups receipts by audit day in Harare and uses `Passed checks` for successful local checks. Preserve identifiers as text when importing exports into accounting software.

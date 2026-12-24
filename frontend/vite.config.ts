@@ -4,18 +4,6 @@ import tailwind from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig({
-  build: {
-    rolldownOptions: {
-      output: {
-        codeSplitting: {
-          groups: [
-            { name: "charts", test: /recharts|d3-|redux/ },
-            { name: "motion", test: /framer-motion|motion-dom/ },
-          ],
-        },
-      },
-    },
-  },
   plugins: [
     react(),
     tailwind(),

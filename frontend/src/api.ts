@@ -22,30 +22,36 @@ export type Run = {
   id: number;
   state: string;
   filename: string;
-  created_at: string;
   revision: number;
-  provider: string;
   duplicate?: boolean;
-  audit_summary?: {
-    verdict_title: string;
-    plain_english_explanation: string;
-    recommended_action: string;
-  };
-  status_note?: string | null;
   extracted: Invoice;
-  validation: { failure_reasons: string[]; math_discrepancy: number };
+  validation: { failure_reasons: string[] };
 };
+export type SavedRun = Run & { period: string };
 export type Money = { USD: number; ZiG: number };
+export type QueueItem = {
+  invoice_id: number | null;
+  supplier_name: string;
+  supplier_tin: string | null;
+  invoice_number: string;
+  invoice_date: string;
+  receipt_counter: string | number | null;
+  currency: string;
+  vat_amount: number | null;
+  tarms_vat: string | null;
+  tarms_currency?: string | null;
+  category:
+    "Ready to claim" | "At risk" | "Needs review" | "Unrecognised in TaRMS";
+  problem: string;
+  next_action: string;
+};
 export type Dashboard = {
-  total: number;
+  period: string;
+  schedule_imported: boolean;
   counts: Record<string, number>;
-  percentages: Record<string, number>;
-  protected: Money;
-  risk: Money;
-  trend: (Money & { date: string })[];
-  recent: Run[];
-  samples: string[];
-  rate: number;
+  ready_to_claim: Money;
+  at_risk: Money;
+  items: QueueItem[];
 };
 async function send<T>(
   path: string,
@@ -53,9 +59,8 @@ async function send<T>(
   read: (response: Response) => Promise<T>,
 ): Promise<T> {
   const workspace = (localStorage.fiscalWorkspace ||= crypto.randomUUID());
-  // Receipt uploads are deduplicated by digest. Never replay a review decision or a forced overwrite.
-  const attempts =
-    path.includes("/resolve") || path.includes("force=true") ? 1 : 2;
+  // Never replay a review, schedule replacement or AI upload automatically.
+  const attempts = body === undefined ? 2 : 1;
   for (let attempt = 1; ; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(
@@ -104,8 +109,14 @@ async function send<T>(
 }
 export const request = (path: string, body?: FormData | string) =>
   send(path, body, async (response) => response);
-export const json = (path: string, body?: FormData | string) =>
-  send(path, body, (response) => response.json());
+export const json = <T>(path: string, body?: FormData | string) =>
+  send<T>(path, body, (response) => response.json());
+
+export function upload(file: File) {
+  const body = new FormData();
+  body.set("file", file);
+  return body;
+}
 
 export async function compressPhoto(file: File): Promise<File> {
   if (file.size <= 1.5 * 1024 ** 2 || !file.type.startsWith("image/"))
@@ -146,64 +157,3 @@ export const money = (n: number) =>
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
-export const label = (r: Run) =>
-  r.state === "MANUALLY_APPROVED"
-    ? "Approved"
-    : r.state[0] + r.state.slice(1).toLowerCase();
-export const supplier = (r: Run) => r.extracted.supplier_name || r.filename;
-
-// A read-only illustration, kept entirely outside the ledger.
-export function illustration(d: Dashboard): Dashboard {
-  const values = [
-    400, 560, 490, 660, 900, 850, 720, 600, 690, 890, 820, 1140, 1280, 1040,
-    930, 1080, 980, 810, 910, 1200, 1490, 1380, 1160, 1060, 1170, 1290, 1200,
-    1450, 1660, 1590,
-  ];
-  const recent = [
-    "Harare Hardware",
-    "Bulawayo Pharmacy",
-    "Mutare Telecom",
-    "Gweru Fuels",
-    "Masvingo Foods",
-  ].map((supplier_name, i) => ({
-    id: -i - 1,
-    filename: d.samples[i],
-    revision: 0,
-    provider: "Demo",
-    state: i === 1 ? "FLAGGED" : i === 3 ? "PENDING" : "APPROVED",
-    created_at: new Date(Date.now() - [4, 18, 42, 76, 120][i] * 60000)
-      .toISOString()
-      .slice(0, 19),
-    extracted: {
-      supplier_name,
-      invoice_number: "ZW-210" + (i + 1),
-      currency: i % 2 ? "ZiG" : "USD",
-      total_amount: [1248, 3860, 540, 2710, 920][i],
-      vat_amount: [162.78, 530, 70.43, 353.48, 120][i],
-      line_items: [],
-      qr_payload_raw: null,
-      confidence_score: 0.98,
-      invoice_date: "",
-      subtotal: 0,
-    },
-    validation: {
-      failure_reasons:
-        i === 1 ? ["VAT mismatch. Expected 503.48, found 530.00."] : [],
-      math_discrepancy: i === 1 ? 26.52 : 0,
-    },
-  }));
-  return {
-    ...d,
-    recent,
-    total: 1248,
-    counts: { Approved: 936, Flagged: 187, Pending: 125 },
-    percentages: { Approved: 75, Flagged: 15, Pending: 10 },
-    protected: { USD: 28450.75, ZiG: 14820.5 },
-    risk: { USD: 240, ZiG: 530 },
-    trend: d.trend.map((p, i) => ({
-      ...p,
-      USD: values[i % 30],
-      ZiG: Math.round(values[(i + 4) % 30] * 0.48 + 70 * Math.sin(i)),
-    })),
-  };
-}

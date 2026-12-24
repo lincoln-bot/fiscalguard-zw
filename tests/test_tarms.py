@@ -99,7 +99,7 @@ def test_excel_reconciliation_and_period_totals(client, tmp_path):
         "2000000002": ("Ready to claim", "None", "Claim"),
         "2000000003": ("At risk", "Differs: 31.41", "Review"),
         "2000000004": ("At risk", "Not in TaRMS", "Message supplier"),
-        "2000000007": ("Needs review", "Receipt checks failed", "Review"),
+        "2000000007": ("Needs review", "VAT mismatch", "Review"),
         "2000000999": (
             "Unrecognised in TaRMS",
             "No uploaded receipt",
@@ -153,7 +153,12 @@ def test_recalculate_after_scan_review_rejection_and_reimport(client):
     assert response.json()["items"][0]["category"] == "Unrecognised in TaRMS"
     row = scan(client, 1, buyer_name=None)
     assert client.get(DASH).json()["needs_review"]["USD"] == 6.15
-    edit = {"revision": 0, "edited": {**row["extracted"], "buyer_name": "Buyer"}}
+    edit = {
+        "revision": 0,
+        "edited": {**row["extracted"], "buyer_name": "Buyer"},
+        "edited_by": "Reviewer",
+        "reason": "Checked buyer name against receipt",
+    }
     assert (
         client.post(f"/api/exceptions/{row['id']}/resolve", json=edit).status_code
         == 200
@@ -253,3 +258,37 @@ def test_error_log_omits_private_fields(client, caplog):
     assert "RuntimeError" in caplog.text
     assert "sensitive value" not in caplog.text + response.text
     assert client.headers["X-Workspace"] not in caplog.text
+
+
+def test_flagged_receipt_details_and_review_safeguards(client):
+    row = scan(client, 1, buyer_tin=None, confidence_score=0.52)
+    assert row["period"] == "2025-10"
+    report = client.get(DASH).json()
+    assert not report["schedule_imported"]
+    (item,) = report["items"]
+    assert item["problem"] == "Missing buyer TIN"
+    assert item["next_action"] == "Request new invoice"
+    assert "Missing buyer TIN" in client.get(EXPORT).text
+
+    detail = f"/api/ledger/{row['id']}"
+    assert (
+        client.get(detail, headers={"X-Workspace": str(uuid.uuid4())}).status_code
+        == 404
+    )
+    url = f"/api/exceptions/{row['id']}/resolve"
+    edited = {**row["extracted"], "buyer_tin": "2000123456", "confidence_score": 1}
+    body = {"revision": 0, "edited": edited}
+    for metadata in [
+        {},
+        {"edited_by": "Tariro"},
+        {"reason": "Checked original"},
+        {"edited_by": "  ", "reason": "Checked original"},
+        {"edited_by": "Tariro", "reason": "  "},
+    ]:
+        assert client.post(url, json={**body, **metadata}).status_code == 422
+    assert client.get(detail).json()["revision"] == 0
+    body.update(edited_by="Tariro", reason="Checked original")
+    result = client.post(url, json=body).json()
+    assert result["extracted"]["confidence_score"] == 0.52
+    assert result["state"] == "FLAGGED"
+    assert client.get(DASH).json()["items"][0]["problem"] == "Low extraction confidence"

@@ -4,20 +4,20 @@ Requires backend dependencies, Playwright, FFmpeg and ffprobe.
 
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess as sp
 import sys
 import tempfile
 import time
+from pathlib import Path
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-API = "http://127.0.0.1:8000"
+API = "http://127.0.0.1:8110"
 UI = "http://127.0.0.1:4173"
 OUTPUT = ROOT / "assets/fiscalguard_demo.mp4"
-SIZE = dict(width=1920, height=1080)
+SIZE = {"width": 1920, "height": 1080}
 
 
 def probe(path):
@@ -64,111 +64,70 @@ def ready(process, url):
 
 
 def walkthrough(page):
-    page.set_default_timeout(4000)
+    page.set_default_timeout(10000)
     page.goto(UI)
-    page.locator(".arc").first.wait_for()
+    page.get_by_label("VAT period", exact=True).select_option("2025-10")
     page.evaluate("document.fonts.ready")
-    # Keep the built-in illustrative overview while preparing the real sample ledger.
     headers = {"X-Workspace": page.evaluate("localStorage.fiscalWorkspace")}
-    for sample in sorted((ROOT / "data/sample_invoices").glob("0[1-6]-*")):
+    for n in (1, 2, 3, 4, 7, 9):
+        sample = next((ROOT / "data/sample_invoices").glob(f"{n:02}-*"))
         result = page.request.post(
             f"{API}/api/audit/sample/{sample.name}", headers=headers
         )
-        if result.json().get("state") != "APPROVED":
+        if not result.ok:
             raise RuntimeError(result.text())
-
-    # Preserve the native scan animation long enough to read on fast local hardware.
-    page.evaluate(
-        """async api => {
-      const original = window.fetch;
-      // All preview requests in this walkthrough refer to the same receipt.
-      const preview = await original(api+'/api/preview/sample/07-USD-vat-error.pdf',
-        {headers:{'X-Workspace':localStorage.fiscalWorkspace}});
-      if (!preview.ok) throw Error('Receipt preview unavailable');
-      const image = await preview.blob();
-      document.querySelector('main').style.minHeight = '110vh';
-      window.fetch = async (...args) => {
-        if (String(args[0]).includes('/api/preview/')) return new Response(image);
-        const response = original(...args);
-        if (String(args[0]).includes('/audit/sample/'))
-          await new Promise(done => setTimeout(done, 2550));
-        return response;
-      };
-      const pointer = document.createElement('div');
-      pointer.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;filter:drop-shadow(0 2px 3px #0005)';
-      pointer.innerHTML = '<svg width="28" height="34"><path fill="#17213a" stroke="white" stroke-width="2" d="M2 2L3 27L10 21L15 32L20 29L15 19L25 18Z"/></svg>';
-      const mount = () => (document.querySelector('dialog[open]') || document.body).append(pointer);
-      new MutationObserver(mount).observe(document.querySelector('dialog'),{attributes:true,attributeFilter:['open']});
-      mount();
-      document.addEventListener('mousemove', e => {
-        pointer.style.transform = 'translate('+e.clientX+'px,'+e.clientY+'px)';
-      });
-    }""",
-        API,
-    )
-    x, y = 1520, 395
-    page.mouse.move(x, y)
+    page.reload()
+    page.get_by_label("VAT period", exact=True).select_option("2025-10")
+    page.get_by_text("Missing device ID", exact=True).wait_for()
     origin = time.monotonic()
 
     def at(seconds):
         page.wait_for_timeout(max(0, 1000 * (origin + seconds - time.monotonic())))
 
-    def move(target, end, duration=0.65, click=True):
-        nonlocal x, y
-        at(end - duration)
-        if isinstance(target, tuple):
-            u, v = target
-        else:
-            box = target.bounding_box()
-            u, v = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-        if not (0 < v < 1080):
-            raise ValueError(f"Offscreen target {target} at {v}")
-        while True:
-            t = min(1, max(0, 1 + (time.monotonic() - origin - end) / duration))
-            f = t * t * (3 - 2 * t)
-            page.mouse.move(x + (u - x) * f, y + (v - y) * f + 100 * f * (1 - f))
-            if t == 1:
-                break
-            time.sleep(0.012)
-        x, y = u, v
-        if click:
-            page.mouse.click(x, y, delay=55)
+    def click(label):
+        page.get_by_role("button", name=label, exact=True).first.click()
 
-    def nav(label):
-        return page.locator("nav").get_by_text(label, exact=True)
-
-    move((1150, 605), 1.6, 0.9, False)
     at(2)
-    page.evaluate("window.scrollTo({top:90,behavior:'smooth'})")
-    at(3.5)
-    page.evaluate("window.scrollTo({top:0,behavior:'smooth'})")
-    move(nav("Live Scanner"), 5)
-    move(nav("Sample Invoices"), 6.35, 0.4)
-    move(page.locator(".sample").filter(has_text="07-USD"), 7.45)
-    page.locator(".dossier").wait_for()
-    at(12.35)
-    page.keyboard.press("Escape")
-    move(nav("Exception Triage"), 13, 0.55)
-    move(page.locator("tbody tr").first.locator("td").first, 14.55)
-    page.locator(".detail").wait_for()
-    at(16.35)
-    page.evaluate(
-        "document.querySelector('dialog').scrollTo({top:3000,behavior:'smooth'})"
+    click("Import TaRMS")
+    at(3)
+    page.locator("input[type=file]").set_input_files(
+        {
+            "name": "input-tax-2025-10.csv",
+            "mimeType": "text/csv",
+            "buffer": (
+                b"supplier_tin,invoice_number,vat_amount,currency\n"
+                b"2000000001,ZW-2101,6.15,USD\n"
+                b"2000000002,ZW-2102,15.00,ZiG\n"
+                b"2000000003,ZW-2103,35.00,USD\n"
+            ),
+        }
     )
-    page.once("dialog", lambda dialog: dialog.accept())
-    with page.expect_response("**/resolve") as response:
-        move(page.get_by_text("Reject invoice", exact=True), 17.95)
-    if response.value.json()["state"] != "REJECTED":
-        raise RuntimeError("Review failed")
-    page.evaluate(
-        "document.querySelector('dialog').scrollTo({top:0,behavior:'smooth'})"
-    )
-    at(19.25)
-    page.keyboard.press("Escape")
-    move(nav("Ledger"), 20)
-    page.locator("tbody tr").nth(6).wait_for()
-    move(page.get_by_text("Export CSV", exact=True), 22, 0.9, False)
-    at(26.0)
+    at(5)
+    click("Import schedule")
+    page.get_by_text("Differs: 35.00", exact=True).wait_for()
+    at(7)
+    click("Dismiss")
+    at(8)
+    click("Needs review")
+    at(10)
+    click("Request new invoice")
+    page.get_by_label("Device ID", exact=True).wait_for()
+    at(14)
+    click("Close")
+    at(15)
+    click("At risk")
+    at(16)
+    click("Message supplier")
+    at(19)
+    click("Close")
+    at(20)
+    click("Ready to claim")
+    at(22)
+    click("Export schedule")
+    at(24)
+    with page.expect_download():
+        click("Excel (.xlsx)")
+    at(26)
     return time.monotonic() - origin
 
 
@@ -190,8 +149,8 @@ def record(tmp):
             page.context.close()
             browser.close()
         source = video.path()
-    # Compensate for recorder lead-in observed against the navigation clicks.
-    start = max(0, float(probe(source)["format"]["duration"]) - elapsed + 0.85)
+    # Trim navigation and the initial offline audits.
+    start = max(0, float(probe(source)["format"]["duration"]) - elapsed)
     dest = Path(tmp) / OUTPUT.name
     sp.run(
         [
@@ -238,7 +197,7 @@ def main():
         try:
             for command, cwd, url in [
                 (
-                    [sys.executable, "-m", "uvicorn", "src.api:app", "--port", "8000"],
+                    [sys.executable, "-m", "uvicorn", "src.api:app", "--port", "8110"],
                     ROOT,
                     API,
                 ),
