@@ -1,38 +1,45 @@
 # FiscalGuard API
 
-[Swagger UI](http://127.0.0.1:8100/docs) exposes the request schemas. Every route under `/api` requires `Authorization: Bearer <APP_ADMIN_SECRET>` and a stable UUID in `X-Workspace`. The public health check is `GET /`. Missing or invalid tokens return 401. Unconfigured authentication returns 503.
+[Project guide](../README.md) · [Local Swagger UI](http://127.0.0.1:8100/docs) · [FastAPI routes](../src/api.py)
 
-## Monthly reconciliation
+Send a private UUID v4 in `X-Workspace` and reuse it across requests. The browser stores this value locally. Anyone who knows it can access the workspace. Only health, upload preview and sample preview are public among the routes below.
 
-The optional query parameter `period=YYYY-MM` defaults to the current Harare month. Always specify it for historical imports and exports. The first row of a single worksheet or UTF-8 CSV must contain headers. Case, punctuation and spacing are ignored in headers. This example uses an invoice number and a receipt counter. Supply at least one and ensure both agree when present. Include currency and invoice date when available. Dates can be Excel dates or ISO dates.
+## Run an audit without a provider key
 
-```csv
-supplier_tin,invoice_number,receipt_counter,vat_amount,currency,invoice_date
-2000123456,A-1,41,15.50,USD,2026-01-01
+With the [local stack running](../README.md#local-quickstart), use a fresh workspace in the activated Python environment.
+
+```bash
+api=http://127.0.0.1:8100
+workspace=$(python -c 'import uuid; print(uuid.uuid4())')
+curl -fsS -X POST -H "X-Workspace: $workspace" "$api/api/audit/sample/09-USD-missing-device.pdf"
+curl -fsS -H "X-Workspace: $workspace" "$api/api/exceptions"
 ```
 
-| Method | Route | Response |
+The first response includes `state`, `extracted`, `validation`, `audit_summary`, `revision` and `duplicate`. The second returns the flagged invoice. Repeating the POST returns the same ID with `duplicate=true`.
+
+## Routes
+
+| Method | Path | Contract |
 | --- | --- | --- |
-| POST | `/api/tarms/import?period=2026-01` | Upload multipart field `file` ending in .xlsx or .csv. Returns the refreshed dashboard. |
-| GET | `/api/dashboard?period=2026-01` | Currency totals in `ready_to_claim`, `risk` and `needs_review`, counts, daily trend, recent purchases and reconciled `items`. |
-| GET | `/api/tarms/export?period=2026-01` | CSV with receipt and schedule VAT, category, tag, problem and next action. |
-| GET | `/api/ledger/export?period=2026-01` | Matched claim CSV. Use `samples=true` separately for local sample passes across all periods. |
+| GET | `/` | Health check |
+| POST | `/api/audit/upload` | Multipart `file`. Query `provider` accepts `Offline` (default), `Gemini` or `OpenAI` |
+| POST | `/api/audit/sample/{sample_name}` | Bundled filename with extension, processed locally |
+| POST | `/api/preview` | Multipart `file` to JPEG without saving |
+| GET | `/api/preview/sample/{name}` | Bundled sample as JPEG |
+| GET | `/api/preview/{id}` | Stored upload as JPEG |
+| GET | `/api/dashboard` | Metrics, recent runs and sample names. `days` defaults to 30 and accepts 1–90 |
+| GET | `/api/ledger` | Saved invoices in the workspace |
+| GET | `/api/ledger/export` | Approved and manually approved invoices as CSV. Use `?samples=true` for approved samples only |
+| GET | `/api/exceptions` | Records in `FLAGGED` state |
+| POST | `/api/exceptions/{id}/resolve` | JSON with current `revision` and `edited` containing the full [invoice](../src/schemas.py) or `null` to reject |
 
-Imports reject formulas, empty schedules, contradictory dates, unsupported currencies, invalid numbers and duplicate headers. Uploads are limited to 12 MiB. A workbook may contain up to 64 MiB uncompressed. The importer accepts up to 50,000 rows including the header and 256 columns. Failed imports preserve the previous schedule. Imports are scoped to the selected workspace and period. Preserve leading zeros in text columns when opening exports.
+## Failure and retry behavior
 
-## Receipts
+- Both audit routes accept `?force=true` to reprocess identical bytes. A successful re-scan keeps the ID and history and increments the revision. A failed extraction leaves the prior record intact.
+- A review preserves the original QR payload. Revalidation yields `MANUALLY_APPROVED` or `FLAGGED`. Rejection yields `REJECTED`. On a stale revision (`409`), reload the record before retrying.
+- Upload one unlocked PDF or single PNG/JPEG per request. The API rejects uploads over 12 MiB (`413`) and unsupported signatures (`415`). Rendering limits are 16 megapixels after image decoder reduction and 24 megapixels for the combined PDF canvas at 200 DPI.
+- An unconfigured remote provider returns `503`. If model attempts fail, the API surfaces the provider error or `502`. Choose `Offline` explicitly to retry with local extraction.
 
-| Method | Route | Request |
-| --- | --- | --- |
-| POST | `/api/audit/upload` | Multipart `file`, one unlocked PDF, JPEG or PNG. Query `provider` defaults to `Offline`. Online choices require `consent=true`. |
-| POST | `/api/audit/sample/{sample_name}` | Bundled filename, processed offline. |
-| POST | `/api/preview` | Multipart receipt file to preview as JPEG. |
-| GET | `/api/preview/sample/{name}` or `/api/preview/{id}` | Sample or stored JPEG preview. |
-| GET | `/api/ledger` or `/api/exceptions` | All workspace receipts or flagged receipts across periods. |
-| POST | `/api/exceptions/{id}/resolve` | Current integer `revision`, nonblank `edited_by` and `reason`, plus `edited` as invoice fields or null to reject. Omit `confidence_score` and `qr_payload_raw` from the fields. |
+## Reporting
 
-Audit responses include local state, extracted values, reasons, summary, revision and duplicate flag. An identical upload with `force=true` reprocesses the original while retaining history. A stale edit or rescan returns 409. Review changes and the append-only audit log commit in one transaction. Low-confidence transcriptions need a better scan.
-
-## Provider configuration
-
-`OpenAI` uses `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` and `OPENAI_MODEL`. The Groq endpoint defaults to `qwen/qwen3.8-27b`. Native OpenAI defaults to `gpt-4.1-mini`. OpenRouter uses the configured model followed by the [listed fallback models](../src/extractor.py). `Gemini` uses `GEMINI_API_KEY` and `gemini-3.8-flash`. Only `OpenAIThenGemini` requests cross-provider fallback. This choice requires both keys and consent to both services. A provider failure leaves the previous audit intact.
+The overview starts with illustrative data. Saved samples count toward dashboard totals, so use a separate browser profile for demos. The VAT chart groups approvals by original audit day in Harare. The ledger separates demo and regular CSV exports. Preserve identifiers as text when mapping exports to accounting software.

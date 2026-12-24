@@ -2,5 +2,4 @@
 !src/
 !backend/
 !data/sample_invoices/
-!data/bitstream-vera-license.txt
 **/__pycache__

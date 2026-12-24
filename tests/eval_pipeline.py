@@ -40,9 +40,7 @@ def evaluate() -> dict[str, int]:
 def test_benchmark() -> None:
     scores = evaluate()
     print(scores)
-    assert scores["qr"] == 0
-    assert scores["fields"] >= 11  # The deliberately blurred scan may lose fields.
-    assert scores["status"] == 12 and scores["approved"] == scores["flagged"] == 6
+    assert scores == {"qr": 12, "fields": 12, "status": 12, "approved": 6, "flagged": 6}
 
 
 if __name__ == "__main__":

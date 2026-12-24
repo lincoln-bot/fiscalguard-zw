@@ -1,12 +1,11 @@
 FROM python:3.12-slim-bookworm
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils libzbar0 tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libzbar0 tesseract-ocr tesseract-ocr-eng && rm -rf /var/lib/apt/lists/*
 COPY backend/requirements.txt backend/requirements.txt
-RUN pip install --no-cache-dir -r backend/requirements.txt
+RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt pip install --cert /etc/ssl/certs/ca-certificates.crt --no-cache-dir -r backend/requirements.txt
 COPY src src
 COPY backend backend
 COPY data/sample_invoices data/sample_invoices
-COPY data/bitstream-vera-license.txt data/
 RUN chmod -R a+rX src backend data && useradd --create-home fiscal && mkdir /app/storage && chown fiscal /app/storage
 ENV FISCALGUARD_DB=/app/storage/fiscalguard.db
 USER fiscal

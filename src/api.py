@@ -1,67 +1,21 @@
 """HTTP adapter for the FiscalGuard ledger."""
 
 import csv
-import hmac
 import io
-import logging
 import os
-import secrets
-from typing import Annotated
-from uuid import UUID
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.dashboard import SAMPLE_FILES, invoice, snapshot, summary
+from backend.dashboard import APPROVED, SAMPLE_FILES, invoice, summary
 from src.errors import AuditConflict, InvalidDocument, VisionError
-from src.extractor import Provider, render_document
+from src.extractor import render_document
 from src.ingest import Ledger
-from src.schemas import ExtractedInvoice, InvoiceFields
-from src.tarms import (
-    current_period,
-    export_csv,
-    parse_schedule,
-    safe_text,
-    save_schedule,
-)
-
-logger = logging.getLogger(__name__)
-SALT = secrets.token_bytes(32)
-
-
-def authenticate(
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
-    ],
-):
-    secret = os.getenv("APP_ADMIN_SECRET", "")
-    if len(secret) < 16 or len(set(secret)) < 2:
-        raise HTTPException(503, "Configure a strong APP_ADMIN_SECRET.")
-    token = credentials.credentials if credentials else ""
-
-    def digest(value):
-        return hmac.digest(SALT, value.encode(), "sha256")
-
-    if not hmac.compare_digest(digest(token), digest(secret)):
-        raise HTTPException(
-            401, "Invalid administrator token.", headers={"WWW-Authenticate": "Bearer"}
-        )
-
-
-def vat_period(
-    period: Annotated[
-        str | None, Query(pattern=r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$")
-    ] = None,
-):
-    return period or current_period()
-
-
-Period = Annotated[str, Depends(vat_period)]
-
+from src.schemas import ExtractedInvoice
 
 app = FastAPI(title="FiscalGuard ZW")
 app.add_middleware(
@@ -76,35 +30,12 @@ app.add_middleware(
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request, exc):
     issue = exc.errors()[0]
-    logger.warning(
-        "request_validation_failed",
-        extra={"issue_type": issue["type"], "method": request.method},
-    )
     field = " ".join(map(str, issue["loc"][1:])) or "Request"
     return JSONResponse({"detail": f"{field} — {issue['msg']}"}, status_code=422)
 
 
-@app.exception_handler(HTTPException)
-async def http_error(request, exc):
-    logger.warning(
-        "api_request_failed",
-        extra={
-            "status_code": exc.status_code,
-            "method": request.method,
-            "route": request.scope["route"].path,
-        },
-    )
-    return JSONResponse(
-        {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers
-    )
-
-
 @app.exception_handler(Exception)
 async def unexpected_error(request, exc):
-    logger.error(
-        "api_error",
-        extra={"exception_type": type(exc).__name__, "method": request.method},
-    )
     return JSONResponse(
         {
             "detail": "The audit service encountered an error. Refresh the workspace and try again."
@@ -119,10 +50,8 @@ def healthcheck():
     return {"status": "ok", "service": "FiscalGuard ZW API"}
 
 
-def ledger(
-    x_workspace: Annotated[UUID, Header()], _: Annotated[None, Depends(authenticate)]
-):
-    return Ledger(os.getenv("FISCALGUARD_DB", "fiscalguard.db"), str(x_workspace))
+def ledger(x_workspace: Annotated[str, Header(pattern=r"^[a-f0-9-]{36}$")]):
+    return Ledger(os.getenv("FISCALGUARD_DB", "fiscalguard.db"), x_workspace)
 
 
 Store = Annotated[Ledger, Depends(ledger)]
@@ -136,8 +65,8 @@ def lookup(store, id):
 
 
 @app.get("/api/dashboard")
-def dashboard(store: Store, period: Period):
-    return summary(*snapshot(store, period), period)
+def dashboard(store: Store, days: int = Query(30, ge=1, le=90)):
+    return summary([invoice(row) for row in store.rows()], days)
 
 
 @app.get("/api/ledger")
@@ -175,19 +104,11 @@ def read_file(file):
 def upload(
     store: Store,
     file: UploadFile,
-    provider: Provider = "Offline",
+    provider: Literal["Offline", "Gemini", "OpenAI"] = "Offline",
     force: bool = False,
-    consent: bool = False,
 ):
-    if provider != "Offline" and not consent:
-        raise HTTPException(
-            422, "Explicit consent is required for external processing."
-        )
     data = read_file(file)
-    providers = ("OpenAI", "Gemini") if provider == "OpenAIThenGemini" else (provider,)
-    if provider != "Offline" and not all(
-        os.getenv(p.upper() + "_API_KEY") for p in providers
-    ):
+    if provider != "Offline" and not os.getenv(provider.upper() + "_API_KEY"):
         raise HTTPException(503, f"{provider} is not configured. Choose offline OCR.")
     return audit(store, file.filename, data, provider, force)
 
@@ -217,12 +138,12 @@ def preview(data):
 
 
 @app.post("/api/preview")
-def uploaded_preview(file: UploadFile, store: Store):
+def uploaded_preview(file: UploadFile):
     return preview(read_file(file))
 
 
 @app.get("/api/preview/sample/{name}")
-def sample_preview(name: str, store: Store):
+def sample_preview(name: str):
     return preview(sample_bytes(name))
 
 
@@ -238,66 +159,27 @@ def exceptions(store: Store):
 
 
 class Review(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0)
-    edited: InvoiceFields | None
-    reason: str = Field(min_length=1, max_length=1000, pattern=r"\S")
-    edited_by: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    edited: ExtractedInvoice | None
 
 
 @app.post("/api/exceptions/{id}/resolve")
 def resolve(store: Store, id: int, review: Review):
-    original = lookup(store, id)["extracted"]
-    edited = None
-    if review.edited is not None:
-        edited = ExtractedInvoice(
-            **review.edited.model_dump(),
-            confidence_score=original["confidence_score"],
-            qr_payload_raw=original["qr_payload_raw"],
-        )
+    lookup(store, id)
     try:
-        store.review(
-            id,
-            review.revision,
-            edited,
-            edited_by=review.edited_by,
-            reason=review.reason,
-        )
+        store.review(id, review.revision, review.edited)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return lookup(store, id)
 
 
-@app.post("/api/tarms/import")
-def import_tarms(store: Store, period: Period, file: UploadFile):
-    data = file.file.read(12 * 1024**2 + 1)
-    if len(data) > 12 * 1024**2:
-        raise HTTPException(413, "File exceeds 12 MiB.")
-    try:
-        entries = parse_schedule(data, file.filename or "", period)
-    except Exception as exc:
-        logger.warning(
-            "schedule_parse_failed", extra={"exception_type": type(exc).__name__}
-        )
-        raise HTTPException(
-            422, "Invalid schedule. Check the headers, VAT period and values."
-        ) from exc
-    save_schedule(store, period, entries)
-    return dashboard(store, period)
-
-
-@app.get("/api/tarms/export")
-def export_tarms(store: Store, period: Period):
-    _, items = snapshot(store, period)
-    return Response(
-        export_csv(items),
-        media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="tarms-{period}.csv"'},
-    )
+def safe_text(value):
+    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
 
 
 @app.get("/api/ledger/export")
-def export(store: Store, period: Period, samples: bool = False):
+def export(store: Store, samples: bool = False):
     buf = io.StringIO(newline="")
     writer = csv.writer(buf)
     writer.writerow(
@@ -312,16 +194,9 @@ def export(store: Store, period: Period, samples: bool = False):
             "Total",
         ]
     )
-    rows = (
-        [invoice(r) for r in store.rows() if r["provider"] == "Demo"]
-        if samples
-        else snapshot(store, period)[0]
-    )
-    for row in rows:
-        if (samples and row["state"] in ("APPROVED", "MANUALLY_APPROVED")) or (
-            not samples and row["reconciliation"]["tag"] == "CLAIM"
-        ):
-            inv = row["extracted"]
+    for row in store.rows():
+        if row["state"] in APPROVED and (row["provider"] == "Demo") == samples:
+            inv = invoice(row)["extracted"]
             writer.writerow(
                 [
                     inv["invoice_date"],

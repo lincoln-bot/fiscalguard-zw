@@ -11,6 +11,7 @@ import {
 import {
   ArrowUpRight,
   ArrowUp,
+  ChevronDown,
   FileCheck2,
   ShieldCheck,
   TriangleAlert,
@@ -50,7 +51,7 @@ const colors = ["#6bd6a6", "#ff9891", "#91b9ff"];
 function Gauge({ d }: { d: Dashboard }) {
   const [focus, set] = useState("");
   let offset = 0;
-  const parts = ["Ready to claim", "At risk", "Needs review"].map((key, i) => {
+  const parts = ["Approved", "Flagged", "Pending"].map((key, i) => {
     const n = d.counts[key],
       length = (n / (d.total || 1)) * 100,
       start = offset;
@@ -59,7 +60,7 @@ function Gauge({ d }: { d: Dashboard }) {
   });
   return (
     <Card className="gauge">
-      <h2>Reconciliation</h2>
+      <h2>Compliance overview</h2>
       <div className="arc">
         <svg viewBox="0 -6 320 175">
           <path
@@ -121,11 +122,35 @@ const dateTick = (s: string) =>
     month: "short",
     day: "numeric",
   });
-function Trend({ d }: { d: Dashboard }) {
+function Trend({
+  d,
+  days,
+  change,
+}: {
+  d: Dashboard;
+  days: number;
+  change: (n: number) => void;
+}) {
   const [hide, set] = useState("");
   return (
     <Card className="trend" i={1}>
-      <h2>VAT ready to claim · {d.period}</h2>
+      <div className="flex justify-between items-center">
+        <h2>VAT protected</h2>
+        <label className="select">
+          <select
+            aria-label="Trend period"
+            value={days}
+            onChange={(e) => change(+e.target.value)}
+          >
+            {[7, 30, 90].map((n) => (
+              <option key={n} value={n}>
+                Last {n} days
+              </option>
+            ))}
+          </select>
+          <ChevronDown size={14} />
+        </label>
+      </div>
       <div className="flex gap-5 my-4">
         {["USD", "ZiG"].map((k, i) => (
           <button
@@ -210,19 +235,18 @@ function Stats({ d }: { d: Dashboard }) {
             <Icon size={20} />
           </div>
           <div>
-            <p>{["Ready to claim", "At risk", "Needs review"][i]}</p>
-            {["USD", "ZiG"].map((k) => (
-              <div key={k}>
-                {k}{" "}
-                <b>
-                  {money(
-                    [d.ready_to_claim, d.risk, d.needs_review][i][
-                      k as "USD" | "ZiG"
-                    ],
-                  )}
-                </b>
-              </div>
-            ))}
+            <p>
+              {["Approval rate", "VAT protected · USD", "Flagged invoices"][i]}
+            </p>
+            <strong>
+              {
+                [
+                  d.percentages.Approved + "%",
+                  "$" + money(d.protected.USD),
+                  d.counts.Flagged,
+                ][i]
+              }
+            </strong>
           </div>
         </Card>
       ))}
@@ -237,14 +261,15 @@ export function Copilot({ d, run }: { d: Dashboard; run?: Run }) {
     const inv = run?.extracted;
     reply(
       /risk|today|summary|summar/i.test(q)
-        ? d.period +
-            " VAT at risk is USD " +
+        ? "Today’s flagged VAT in Harare is USD " +
             money(d.risk.USD) +
             " and ZiG " +
             money(d.risk.ZiG) +
             ". Unsupported currencies are excluded."
         : /rules|fdms|zimra/i.test(q)
-          ? "FiscalGuard checks the buyer, supplier, fiscal identifiers and date-specific VAT. A local pass still requires a matching TaRMS entry."
+          ? "FiscalGuard checks the supplier TIN, device ID, fiscal day, receipt counter and verification code. It checks " +
+            d.rate * 100 +
+            "% VAT on standard items and excludes zero-rated and exempt items. This is local screening only."
           : !run || !inv
             ? "Scan or select an invoice first."
             : supplier(run) +
@@ -284,7 +309,7 @@ export function Copilot({ d, run }: { d: Dashboard; run?: Run }) {
           [
             "Why was this receipt flagged?",
             "Explain ZIMRA FDMS rules",
-            "Summarize period VAT at risk",
+            "Summarize today's VAT at risk",
           ].map((q) => (
             <button key={q} onClick={() => ask(q)}>
               {q}
@@ -398,27 +423,35 @@ export function Table({
 }
 export function Overview({
   d,
+  days,
+  change,
   open,
   all,
 }: {
   d: Dashboard;
+  days: number;
+  change: (n: number) => void;
   open: (r: Run) => void;
   all: () => void;
 }) {
   return (
     <div className="overview">
       <Gauge d={d} />
-      <Trend d={d} />
+      <Trend d={d} days={days} change={change} />
       <Stats d={d} />
-      <Copilot key={d.period + ":" + d.recent[0]?.id} d={d} run={d.recent[0]} />
+      <Copilot key={d.recent[0]?.id} d={d} run={d.recent[0]} />
       <Table
         title="Recent audits"
         rows={d.recent}
         open={open}
         action={
-          <button onClick={all}>
-            View all <ArrowRight size={15} />
-          </button>
+          d.recent[0]?.id < 0 ? (
+            <small>Demo data</small>
+          ) : (
+            <button onClick={all}>
+              View all <ArrowRight size={15} />
+            </button>
+          )
         }
       />
     </div>

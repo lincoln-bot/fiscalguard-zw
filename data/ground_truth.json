@@ -2,11 +2,6 @@
   "01-USD-valid.pdf": {
     "expected_status": "APPROVED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Harare Hardware",
       "invoice_number": "ZW-2101",
       "invoice_date": "2025-10-01",
@@ -14,7 +9,7 @@
       "device_id": "30001",
       "fiscal_day": 73,
       "receipt_counter": 1,
-      "verification_code": "AC29B88F1CDE1221",
+      "verification_code": "AC29B00F1CDE0001",
       "line_items": [
         {
           "description": "Cement bag",
@@ -35,17 +30,12 @@
       "subtotal": 41.0,
       "vat_amount": 6.15,
       "total_amount": 47.15,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "02-ZiG-exempt.png": {
     "expected_status": "APPROVED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Bulawayo Pharmacy",
       "invoice_number": "ZW-2102",
       "invoice_date": "2025-10-02",
@@ -53,7 +43,7 @@
       "device_id": "30002",
       "fiscal_day": 74,
       "receipt_counter": 2,
-      "verification_code": "AC29B88F1CDE1222",
+      "verification_code": "AC29B00F1CDE0002",
       "line_items": [
         {
           "description": "Prescription pack",
@@ -74,17 +64,12 @@
       "subtotal": 640.0,
       "vat_amount": 15.0,
       "total_amount": 655.0,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "03-USD-valid.pdf": {
     "expected_status": "APPROVED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Mutare Telecom",
       "invoice_number": "ZW-2103",
       "invoice_date": "2025-10-03",
@@ -92,7 +77,7 @@
       "device_id": "30003",
       "fiscal_day": 75,
       "receipt_counter": 3,
-      "verification_code": "AC29B88F1CDE1223",
+      "verification_code": "AC29B00F1CDE0003",
       "line_items": [
         {
           "description": "Fibre installation",
@@ -113,17 +98,12 @@
       "subtotal": 209.0,
       "vat_amount": 31.35,
       "total_amount": 240.35,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "04-ZiG-valid.png": {
     "expected_status": "APPROVED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Gweru Fuels",
       "invoice_number": "ZW-2104",
       "invoice_date": "2025-10-04",
@@ -131,7 +111,7 @@
       "device_id": "30004",
       "fiscal_day": 76,
       "receipt_counter": 4,
-      "verification_code": "AC29B88F1CDE1224",
+      "verification_code": "AC29B00F1CDE0004",
       "line_items": [
         {
           "description": "Diesel voucher",
@@ -152,17 +132,12 @@
       "subtotal": 1360.0,
       "vat_amount": 204.0,
       "total_amount": 1564.0,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "05-USD-zero.pdf": {
     "expected_status": "APPROVED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Masvingo Foods",
       "invoice_number": "ZW-2105",
       "invoice_date": "2025-10-05",
@@ -170,14 +145,14 @@
       "device_id": "30005",
       "fiscal_day": 77,
       "receipt_counter": 5,
-      "verification_code": "AC29B88F1CDE1225",
+      "verification_code": "AC29B00F1CDE0005",
       "line_items": [
         {
           "description": "Maize meal",
           "quantity": 3.0,
           "unit_price": 15.0,
           "total": 45.0,
-          "tax": "zero_rated"
+          "tax": "zero"
         },
         {
           "description": "Delivery",
@@ -191,17 +166,12 @@
       "subtotal": 50.0,
       "vat_amount": 0.75,
       "total_amount": 50.75,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "06-ZiG-valid.png": {
     "expected_status": "APPROVED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Kwekwe Stationery",
       "invoice_number": "ZW-2106",
       "invoice_date": "2025-10-06",
@@ -209,7 +179,7 @@
       "device_id": "30006",
       "fiscal_day": 78,
       "receipt_counter": 6,
-      "verification_code": "AC29B88F1CDE1226",
+      "verification_code": "AC29B00F1CDE0006",
       "line_items": [
         {
           "description": "A4 paper carton",
@@ -230,17 +200,12 @@
       "subtotal": 850.0,
       "vat_amount": 127.5,
       "total_amount": 977.5,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "07-USD-vat-error.pdf": {
     "expected_status": "FLAGGED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Chitungwiza Tools",
       "invoice_number": "ZW-2107",
       "invoice_date": "2025-10-07",
@@ -248,7 +213,7 @@
       "device_id": "30007",
       "fiscal_day": 79,
       "receipt_counter": 7,
-      "verification_code": "AC29B88F1CDE1227",
+      "verification_code": "AC29B00F1CDE0007",
       "line_items": [
         {
           "description": "Drill bit set",
@@ -269,17 +234,12 @@
       "subtotal": 77.0,
       "vat_amount": 15.55,
       "total_amount": 92.55,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "08-ZiG-total-error.png": {
     "expected_status": "FLAGGED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Kariba Office",
       "invoice_number": "ZW-2108",
       "invoice_date": "2025-10-08",
@@ -287,7 +247,7 @@
       "device_id": "30008",
       "fiscal_day": 80,
       "receipt_counter": 8,
-      "verification_code": "AC29B88F1CDE1228",
+      "verification_code": "AC29B00F1CDE0008",
       "line_items": [
         {
           "description": "Printer ink",
@@ -308,17 +268,12 @@
       "subtotal": 1150.0,
       "vat_amount": 172.5,
       "total_amount": 1324.5,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "09-USD-missing-device.pdf": {
     "expected_status": "FLAGGED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Bindura Timber",
       "invoice_number": "ZW-2109",
       "invoice_date": "2025-10-09",
@@ -326,7 +281,7 @@
       "device_id": null,
       "fiscal_day": 81,
       "receipt_counter": 9,
-      "verification_code": "AC29B88F1CDE1229",
+      "verification_code": "AC29B00F1CDE0009",
       "line_items": [
         {
           "description": "Pine board",
@@ -347,17 +302,12 @@
       "subtotal": 53.0,
       "vat_amount": 7.95,
       "total_amount": 60.95,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "10-ZiG-missing-code.png": {
     "expected_status": "FLAGGED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Kadoma Textiles",
       "invoice_number": "ZW-2110",
       "invoice_date": "2025-10-10",
@@ -386,17 +336,12 @@
       "subtotal": 1720.0,
       "vat_amount": 258.0,
       "total_amount": 1978.0,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "11-USD-subtotal-error.pdf": {
     "expected_status": "FLAGGED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Marondera Supply",
       "invoice_number": "ZW-2111",
       "invoice_date": "2025-10-11",
@@ -404,7 +349,7 @@
       "device_id": "30011",
       "fiscal_day": 83,
       "receipt_counter": 11,
-      "verification_code": "AC29B88F1CDE1231",
+      "verification_code": "AC29B00F1CDE0011",
       "line_items": [
         {
           "description": "Seed tray",
@@ -425,17 +370,12 @@
       "subtotal": 32.0,
       "vat_amount": 4.35,
       "total_amount": 33.35,
-      "confidence_score": 0.9
+      "confidence_score": 0.98
     }
   },
   "12-ZiG-blurry.png": {
     "expected_status": "FLAGGED",
     "invoice": {
-      "document_type": "INVOICE",
-      "original_rate": null,
-      "buyer_name": "Sample Buyer",
-      "buyer_tin": "2000987654",
-      "receipt_global_no": null,
       "supplier_name": "Chinhoyi Print",
       "invoice_number": "ZW-2112",
       "invoice_date": "2025-10-12",
@@ -443,7 +383,7 @@
       "device_id": "30012",
       "fiscal_day": 84,
       "receipt_counter": 12,
-      "verification_code": "AC29B88F1CDE1232",
+      "verification_code": "AC29B00F1CDE0012",
       "line_items": [
         {
           "description": "Poster pack",

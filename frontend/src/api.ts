@@ -40,30 +40,13 @@ export type Dashboard = {
   total: number;
   counts: Record<string, number>;
   percentages: Record<string, number>;
-  ready_to_claim: Money;
-  needs_review: Money;
-  period: string;
-  items: {
-    invoice_id: number | null;
-    invoice_number: string;
-    supplier_tin: string;
-    receipt_counter: string;
-    category: string;
-    problem: string;
-    next_action: string;
-    vat_amount: string;
-    tarms_vat: string;
-    currency: string;
-  }[];
+  protected: Money;
   risk: Money;
   trend: (Money & { date: string })[];
   recent: Run[];
   samples: string[];
+  rate: number;
 };
-let token = "";
-export function setToken(value: string) {
-  token = value;
-}
 async function send<T>(
   path: string,
   body: FormData | string | undefined,
@@ -72,11 +55,7 @@ async function send<T>(
   const workspace = (localStorage.fiscalWorkspace ||= crypto.randomUUID());
   // Receipt uploads are deduplicated by digest. Never replay a review decision or a forced overwrite.
   const attempts =
-    path.includes("tarms/import") ||
-    path.includes("/resolve") ||
-    path.includes("force=true")
-      ? 1
-      : 2;
+    path.includes("/resolve") || path.includes("force=true") ? 1 : 2;
   for (let attempt = 1; ; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(
@@ -90,7 +69,6 @@ async function send<T>(
           method: body === undefined ? "GET" : "POST",
           headers: {
             "X-Workspace": workspace,
-            Authorization: "Bearer " + token,
             ...(typeof body === "string"
               ? { "Content-Type": "application/json" }
               : {}),
@@ -169,7 +147,63 @@ export const money = (n: number) =>
     maximumFractionDigits: 2,
   });
 export const label = (r: Run) =>
-  r.state.includes("APPROVED")
-    ? "Local pass"
+  r.state === "MANUALLY_APPROVED"
+    ? "Approved"
     : r.state[0] + r.state.slice(1).toLowerCase();
 export const supplier = (r: Run) => r.extracted.supplier_name || r.filename;
+
+// A read-only illustration, kept entirely outside the ledger.
+export function illustration(d: Dashboard): Dashboard {
+  const values = [
+    400, 560, 490, 660, 900, 850, 720, 600, 690, 890, 820, 1140, 1280, 1040,
+    930, 1080, 980, 810, 910, 1200, 1490, 1380, 1160, 1060, 1170, 1290, 1200,
+    1450, 1660, 1590,
+  ];
+  const recent = [
+    "Harare Hardware",
+    "Bulawayo Pharmacy",
+    "Mutare Telecom",
+    "Gweru Fuels",
+    "Masvingo Foods",
+  ].map((supplier_name, i) => ({
+    id: -i - 1,
+    filename: d.samples[i],
+    revision: 0,
+    provider: "Demo",
+    state: i === 1 ? "FLAGGED" : i === 3 ? "PENDING" : "APPROVED",
+    created_at: new Date(Date.now() - [4, 18, 42, 76, 120][i] * 60000)
+      .toISOString()
+      .slice(0, 19),
+    extracted: {
+      supplier_name,
+      invoice_number: "ZW-210" + (i + 1),
+      currency: i % 2 ? "ZiG" : "USD",
+      total_amount: [1248, 3860, 540, 2710, 920][i],
+      vat_amount: [162.78, 530, 70.43, 353.48, 120][i],
+      line_items: [],
+      qr_payload_raw: null,
+      confidence_score: 0.98,
+      invoice_date: "",
+      subtotal: 0,
+    },
+    validation: {
+      failure_reasons:
+        i === 1 ? ["VAT mismatch. Expected 503.48, found 530.00."] : [],
+      math_discrepancy: i === 1 ? 26.52 : 0,
+    },
+  }));
+  return {
+    ...d,
+    recent,
+    total: 1248,
+    counts: { Approved: 936, Flagged: 187, Pending: 125 },
+    percentages: { Approved: 75, Flagged: 15, Pending: 10 },
+    protected: { USD: 28450.75, ZiG: 14820.5 },
+    risk: { USD: 240, ZiG: 530 },
+    trend: d.trend.map((p, i) => ({
+      ...p,
+      USD: values[i % 30],
+      ZiG: Math.round(values[(i + 4) % 30] * 0.48 + 70 * Math.sin(i)),
+    })),
+  };
+}

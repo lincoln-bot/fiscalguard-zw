@@ -12,6 +12,13 @@ from src.config import DATA, SAMPLES
 TRUTH = json.loads((DATA / "ground_truth.json").read_text())
 
 
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("FISCALGUARD_DB", str(tmp_path / "api.db"))
+    with TestClient(app, headers={"X-Workspace": str(uuid.uuid4())}) as c:
+        yield c
+
+
 def test_healthcheck_without_workspace():
     with TestClient(app) as client:
         response = client.get("/", headers={"Origin": "https://fiscalguard.vercel.app"})
@@ -47,39 +54,40 @@ def run(client, name):
 def test_samples(client, name):
     row = run(client, name)
     assert row["state"] == TRUTH[name]["expected_status"]
-    if not name.endswith("blurry.png"):
-        assert (
-            row["extracted"]["invoice_number"]
-            == TRUTH[name]["invoice"]["invoice_number"]
-        )
+    assert (
+        row["extracted"]["invoice_number"] == TRUTH[name]["invoice"]["invoice_number"]
+    )
     assert client.get(f"/api/preview/{row['id']}").content.startswith(b"\xff\xd8")
 
 
 def test_review(client):
     r = run(client, "07-USD-vat-error.pdf")
-    assert (
-        client.get("/api/dashboard?period=2025-10").json()["needs_review"]["USD"] == 0
-    )
+    assert client.get("/api/dashboard").json()["risk"]["USD"] == 15.55
+    assert len(client.get("/api/ledger/export").text.splitlines()) == 1
     assert client.get("/api/exceptions").json()[0]["id"] == r["id"]
     path = f"/api/exceptions/{r['id']}/resolve"
     inv = r["extracted"]
-    body = {
-        "revision": 0,
-        "edited": inv,
-        "edited_by": "Alice",
-        "reason": "Checked original",
-    }
-    assert client.post(path, json=body).status_code == 422
-    inv.pop("confidence_score")
-    inv.pop("qr_payload_raw")
-    assert client.post(path, json={**body, "reason": "  "}).status_code == 422
-    assert client.post(path, json=body).json()["state"] == "FLAGGED"
-    inv.update(vat_amount=11.55, total_amount=88.55, supplier_name="=SUM(A1)")
-    body["revision"] = 1
-    assert client.post(path, json=body).json()["state"] == "MANUALLY_APPROVED"
-    assert client.post(path, json=body).status_code == 409
+    assert (
+        client.post(path, json={"revision": 0, "edited": inv}).json()["state"]
+        == "FLAGGED"
+    )
+    inv.update(
+        vat_amount=11.55,
+        total_amount=88.55,
+        qr_payload_raw="fake",
+        supplier_name="=SUM(A1)",
+    )
+    result = client.post(path, json={"revision": 1, "edited": inv}).json()
+    assert result["state"] == "MANUALLY_APPROVED"
+    assert result["extracted"]["qr_payload_raw"] != "fake"
+    assert client.post(path, json={"revision": 1, "edited": None}).status_code == 409
     assert client.get("/api/exceptions").json() == []
-    assert len(client.get("/api/ledger/export?period=2025-10").text.splitlines()) == 1
+    report = client.get("/api/dashboard?days=7").json()
+    assert len(report["trend"]) == 7
+    assert report["protected"] == {"USD": 11.55, "ZiG": 0}
+    assert report["trend"][-1]["USD"] == 11.55
+    assert report["risk"]["USD"] == 0
+    assert len(client.get("/api/ledger/export").text.splitlines()) == 1
     rows = list(
         csv.reader(io.StringIO(client.get("/api/ledger/export?samples=true").text))
     )
@@ -93,7 +101,7 @@ def test_reject_and_isolate(client):
     other = {"X-Workspace": str(uuid.uuid4())}
     assert client.get("/api/ledger", headers=other).json() == []
     assert client.get(f"/api/preview/{r['id']}", headers=other).status_code == 404
-    body = {"revision": 0, "edited": None, "edited_by": "Jane", "reason": "Rejected"}
+    body = {"revision": 0, "edited": None}
     assert client.post(path, json=body, headers=other).status_code == 404
     assert client.post(path, json=body).json()["state"] == "REJECTED"
     assert client.get("/api/dashboard").json()["total"] == 0
@@ -132,7 +140,7 @@ def test_vision(client, monkeypatch, provider):
     Image.new("RGB", (200, 200), "white").save(buf, "JPEG")
     files = {"file": ("receipt.jpg", buf.getvalue())}
     key = provider.upper() + "_API_KEY"
-    path = "/api/audit/upload?consent=true&provider=" + provider
+    path = "/api/audit/upload?provider=" + provider
     monkeypatch.delenv(key, raising=False)
     assert client.post(path, files=files).status_code == 503
     monkeypatch.setenv(key, "test")
@@ -143,7 +151,7 @@ def test_vision(client, monkeypatch, provider):
 
     monkeypatch.setattr(extractor, "online", fake)
     assert client.post(path, files=files).json()["state"] == "APPROVED"
-    assert "Harare Hardware" not in client.get("/api/ledger/export?period=2025-10").text
+    assert "Harare Hardware" in client.get("/api/ledger/export").text
 
 
 @pytest.mark.parametrize(
@@ -161,7 +169,7 @@ def test_vision_failure_never_cached(client, monkeypatch, code, reason):
     monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
     image = io.BytesIO()
     Image.new("RGB", (100, 100)).save(image, "JPEG")
-    path = "/api/audit/upload?consent=true&provider=OpenAI"
+    path = "/api/audit/upload?provider=OpenAI"
     files = {"file": ("phone.jpg", image.getvalue())}
     response = httpx.Response(
         code, request=httpx.Request("POST", "https://example.org")
@@ -184,7 +192,7 @@ def test_vision_failure_never_cached(client, monkeypatch, code, reason):
 def test_json_errors(client, monkeypatch):
     from src import api
 
-    assert isinstance(client.get("/api/dashboard?period=2025-13").json()["detail"], str)
+    assert isinstance(client.get("/api/dashboard?days=0").json()["detail"], str)
 
     def broken(*args):
         raise RuntimeError("private details")
@@ -197,16 +205,13 @@ def test_json_errors(client, monkeypatch):
 
 
 def receipt_pdf(count):
-    from reportlab.pdfgen.canvas import Canvas
+    import pymupdf
 
-    buf = io.BytesIO()
-    pdf = Canvas(buf)
-    for i in range(count):
-        pdf.setPageSize((144, 216 + i * 72))
-        pdf.drawString(12, 20, f"Receipt page {i + 1}")
-        pdf.showPage()
-    pdf.save()
-    return buf.getvalue()
+    with pymupdf.open() as pdf:
+        for i in range(count):
+            page = pdf.new_page(width=144, height=216 + i * 72)
+            page.insert_text((12, 20), f"Receipt page {i + 1}")
+        return pdf.tobytes()
 
 
 @pytest.mark.parametrize("count", [1, 2])
@@ -227,9 +232,7 @@ def test_vision_pdf_pages(client, monkeypatch, count):
         call.return_value.output_parsed = ExtractedInvoice.model_validate(
             TRUTH["01-USD-valid.pdf"]["invoice"]
         )
-        response = client.post(
-            "/api/audit/upload?consent=true&provider=OpenAI", files=files
-        )
+        response = client.post("/api/audit/upload?provider=OpenAI", files=files)
         assert response.status_code == 200, response.text
         images = call.call_args.kwargs["input"][0]["content"][1:]
     assert len(images) == count
@@ -252,7 +255,7 @@ def test_force_refresh_keeps_id_and_previous_result_on_error(client, monkeypatch
     files = {"file": ("receipt.pdf", receipt_pdf(2))}
     first = client.post("/api/audit/upload", files=files).json()
     assert first["state"] == "FLAGGED"
-    path = "/api/audit/upload?consent=true&provider=Gemini"
+    path = "/api/audit/upload?provider=Gemini"
     with patch("google.genai.Client") as sdk:
         call = sdk.return_value.__enter__.return_value.models.generate_content
         cached = client.post(path, files=files).json()
@@ -262,7 +265,7 @@ def test_force_refresh_keeps_id_and_previous_result_on_error(client, monkeypatch
         failed = client.post(path + "&force=true", files=files)
         assert failed.status_code == 503
         assert failed.json()["detail"] == "Gemini API Error: 503 Unavailable"
-        assert call.call_count == 1
+        assert call.call_count == 2
         assert client.post(path, files=files).json() == cached
         call.side_effect = None
         call.return_value.text = json.dumps(TRUTH["01-USD-valid.pdf"]["invoice"])
@@ -287,12 +290,7 @@ def test_force_refresh_preserves_concurrent_review(client, monkeypatch):
     def concurrent_review(data, provider):
         result = client.post(
             f"/api/exceptions/{original['id']}/resolve",
-            json={
-                "revision": original["revision"],
-                "edited": None,
-                "edited_by": "Jane",
-                "reason": "Rejected",
-            },
+            json={"revision": original["revision"], "edited": None},
         )
         assert result.status_code == 200
         return extract(data, provider)
@@ -312,7 +310,7 @@ def test_blank_vision_responses_do_not_replace_audit(client, monkeypatch):
     monkeypatch.setenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
     monkeypatch.setenv("OPENAI_MODEL", "primary")
     files = {"file": ("receipt.pdf", receipt_pdf(1))}
-    path = "/api/audit/upload?consent=true&provider=OpenAI"
+    path = "/api/audit/upload?provider=OpenAI"
     with patch("openai.OpenAI") as sdk:
         call = sdk.return_value.__enter__.return_value.chat.completions.create
         message = call.return_value.choices[0].message
@@ -357,7 +355,7 @@ def test_router_errors_reach_scanner(client, monkeypatch):
             ]
         ]
         response = client.post(
-            "/api/audit/upload?consent=true&provider=OpenAI",
+            "/api/audit/upload?provider=OpenAI",
             files={"file": ("receipt.jpeg", image.getvalue())},
         )
     assert sdk.call_args.kwargs["base_url"] == "https://openrouter.ai/api/v1"
@@ -388,7 +386,7 @@ def test_gemini_failure_reaches_scanner(client, monkeypatch):
             403, {"error": {"message": "Project permission missing"}}
         )
         response = client.post(
-            "/api/audit/upload?consent=true&provider=Gemini",
+            "/api/audit/upload?provider=Gemini",
             files={"file": ("receipt.jpeg", image.getvalue())},
         )
     assert response.status_code == 403
@@ -396,24 +394,3 @@ def test_gemini_failure_reaches_scanner(client, monkeypatch):
         "Gemini API Error: 403 Project permission missing" in response.json()["detail"]
     )
     assert client.get("/api/ledger").json() == []
-
-
-def test_explicit_gemini_fallback(client, monkeypatch):
-    from unittest.mock import patch
-
-    from src.errors import VisionError
-    from src.schemas import ExtractedInvoice
-
-    monkeypatch.setenv("OPENAI_API_KEY", "mock")
-    monkeypatch.setenv("GEMINI_API_KEY", "mock")
-    inv = ExtractedInvoice.model_validate(TRUTH["01-USD-valid.pdf"]["invoice"])
-    with patch(
-        "src.extractor.online",
-        side_effect=[VisionError("OpenAI", 503, "Unavailable"), inv],
-    ) as online:
-        response = client.post(
-            "/api/audit/upload?provider=OpenAIThenGemini&consent=true",
-            files={"file": ("a.pdf", receipt_pdf(1))},
-        )
-        assert response.status_code == 200
-        assert [c.args[1] for c in online.call_args_list] == ["OpenAI", "Gemini"]
