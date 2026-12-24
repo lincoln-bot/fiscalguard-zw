@@ -2,7 +2,9 @@
 
 [Project guide](../README.md) · [Local Swagger UI](http://127.0.0.1:8100/docs) · [FastAPI routes](../src/api.py)
 
-Send a private UUID v4 in `X-Workspace` and reuse it across requests. The browser stores this value locally. Anyone who knows it can access the workspace. Only health, upload preview and sample preview are public among the routes below.
+Send a private UUID v4 in `X-Workspace` and reuse it across requests. The browser stores this value locally. Health, upload preview and sample preview work without a workspace ID.
+
+When the server sets `APP_ADMIN_SECRET`, send `Authorization: Bearer <secret>` on every `/api` request, including previews. The health check remains public. Without a configured secret, anyone who knows the workspace ID can access that workspace. Keep the secret on a trusted server and out of frontend builds.
 
 ## Run an audit without a provider key
 
@@ -28,10 +30,33 @@ The first response includes `state`, `extracted`, `validation`, `audit_summary`,
 | GET | `/api/preview/sample/{name}` | Bundled sample as JPEG |
 | GET | `/api/preview/{id}` | Stored upload as JPEG |
 | GET | `/api/dashboard` | Metrics, recent runs and sample names. `days` defaults to 30 and accepts 1–90 |
+| POST | `/api/tarms/import?period=2025-10` | Multipart `file` containing a TaRMS Input Tax schedule. Returns the monthly dashboard |
+| GET | `/api/tarms/export?period=2025-10&format=xlsx` | Reconciled schedule with both VAT amounts, category, problem and next action. Formats are `csv` (default) and `xlsx` |
 | GET | `/api/ledger` | Saved invoices in the workspace |
 | GET | `/api/ledger/export` | Approved and manually approved invoices as CSV. Use `?samples=true` for approved samples only |
 | GET | `/api/exceptions` | Records in `FLAGGED` state |
 | POST | `/api/exceptions/{id}/resolve` | JSON with current `revision` and `edited` containing the full [invoice](../src/schemas.py) or `null` to reject |
+
+## Monthly TaRMS reconciliation
+
+Use the same `period=YYYY-MM` on import, dashboard and export. The two TaRMS routes default to the current month in Harare. Without a period, the dashboard keeps its existing scan-based view.
+
+Upload a single-sheet XLSX workbook or a UTF-8 CSV with a header row. Include the ten-digit supplier TIN, VAT amount and at least one of invoice number or receipt counter. If both identifiers are supplied, both must agree. Keep leading zeros as text. Currency and invoice date are optional. Use ISO dates or Excel date cells within the selected month.
+
+```csv
+supplier_tin,invoice_number,receipt_counter,vat_amount,currency,invoice_date
+2000000001,ZW-2101,1,6.15,USD,2025-10-01
+```
+
+A successful import replaces just that workspace's schedule for the month. Invalid uploads leave the previous schedule intact. The dashboard and export reconcile again after new scans or reviews.
+
+`GET /api/dashboard?period=2025-10` returns reconciled `items` and separate USD and ZiG totals for the full invoice month. Undated exceptions use their Harare intake month. The `days` parameter does not shorten a selected month.
+
+- `ready_to_claim` includes approved receipts with a unique match and a VAT difference of at most 0.05.
+- `at_risk` (also `risk`) includes approved receipts with missing, ambiguous or differing matches.
+- `needs_review` includes receipts awaiting local review. Rejected receipts and schedule-only entries contribute nothing to these totals.
+
+Saved demo receipts participate in reconciliation. Use a separate workspace for demos.
 
 ## Failure and retry behavior
 

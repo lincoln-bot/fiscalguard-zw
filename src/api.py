@@ -1,22 +1,60 @@
 """HTTP adapter for the FiscalGuard ledger."""
 
+import calendar
 import csv
+import hmac
 import io
+import logging
 import os
+from datetime import date
+from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.dashboard import APPROVED, SAMPLE_FILES, invoice, summary
+from src import tarms
+from src.config import SUPPORTED_CURRENCIES, vat_rate
 from src.errors import AuditConflict, InvalidDocument, VisionError
 from src.extractor import render_document
 from src.ingest import Ledger
 from src.schemas import ExtractedInvoice
 
+logger = logging.getLogger(__name__)
+
+
+def authenticate(
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
+    ],
+):
+    secret = os.getenv("APP_ADMIN_SECRET")
+    if not secret:
+        return
+    if len(set(secret.strip())) < 2:
+        raise HTTPException(503, "Administrator authentication is misconfigured.")
+    token = credentials.credentials if credentials else ""
+    if not hmac.compare_digest(token.encode(), secret.encode()):
+        raise HTTPException(
+            401, "Invalid administrator token.", headers={"WWW-Authenticate": "Bearer"}
+        )
+
+
+api = APIRouter(prefix="/api", dependencies=[Depends(authenticate)])
 app = FastAPI(title="FiscalGuard ZW")
 app.add_middleware(
     CORSMiddleware,
@@ -36,6 +74,12 @@ async def invalid_request(request, exc):
 
 @app.exception_handler(Exception)
 async def unexpected_error(request, exc):
+    logger.error(
+        "Unhandled %s in %s %s",
+        type(exc).__name__,
+        request.method,
+        getattr(request.scope.get("route"), "path", "unknown"),
+    )
     return JSONResponse(
         {
             "detail": "The audit service encountered an error. Refresh the workspace and try again."
@@ -50,7 +94,18 @@ def healthcheck():
     return {"status": "ok", "service": "FiscalGuard ZW API"}
 
 
-def ledger(x_workspace: Annotated[str, Header(pattern=r"^[a-f0-9-]{36}$")]):
+# Keep existing unhyphenated workspace IDs alongside the browser's UUIDs.
+Workspace = Annotated[
+    str,
+    Header(
+        pattern=r"^([a-f0-9]{36}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$"
+    ),
+]
+
+
+def ledger(x_workspace: Workspace):
+    if not x_workspace.strip("0-"):
+        raise HTTPException(422, "Invalid workspace.")
     return Ledger(os.getenv("FISCALGUARD_DB", "fiscalguard.db"), x_workspace)
 
 
@@ -64,12 +119,80 @@ def lookup(store, id):
     raise HTTPException(404, "Invoice not found.")
 
 
-@app.get("/api/dashboard")
-def dashboard(store: Store, days: int = Query(30, ge=1, le=90)):
+Period = Annotated[str | None, Query(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")]
+
+
+def selected_period(period: Period = None):
+    if period and period.startswith("0000"):
+        raise HTTPException(422, "Invalid VAT period.")
+    return period
+
+
+def period_snapshot(store, period, schedule=None):
+    active = (invoice(row) for row in store.rows() if row["state"] != "REJECTED")
+    receipts = [row for row in active if tarms.receipt_period(row) == period]
+    if schedule is None:
+        schedule = tarms.schedule_for(store, period)
+    return receipts, tarms.reconcile(receipts, schedule)
+
+
+def period_report(store, period, schedule=None):
+    receipts, items = period_snapshot(store, period, schedule)
+    first = date.fromisoformat(period + "-01")
+    zero = dict.fromkeys(SUPPORTED_CURRENCIES, Decimal(0))
+    trend = {
+        f"{period}-{day:02d}": zero.copy()
+        for day in range(1, calendar.monthrange(first.year, first.month)[1] + 1)
+    }
+    totals = {
+        label: zero.copy() for label in ("Ready to claim", "At risk", "Needs review")
+    }
+    counts = dict.fromkeys(totals, 0)
+    for item in items:
+        if item["invoice_id"] is None:
+            continue
+        category = item["category"]
+        counts[category] += 1
+        currency = item["currency"]
+        if currency in zero:
+            amount = Decimal(str(item["vat_amount"]))
+            totals[category][currency] += amount
+            if category == "Ready to claim":
+                day = date.fromisoformat(item["invoice_date"]).isoformat()
+                trend[day][currency] += amount
+    total = len(receipts)
+    return {
+        "period": period,
+        "total": total,
+        "counts": counts,
+        "percentages": {
+            k: round(v * 100 / total, 1) if total else 0 for k, v in counts.items()
+        },
+        "ready_to_claim": totals["Ready to claim"],
+        "protected": totals["Ready to claim"],
+        "at_risk": totals["At risk"],
+        "risk": totals["At risk"],
+        "needs_review": totals["Needs review"],
+        "trend": [dict(date=day, **amounts) for day, amounts in trend.items()],
+        "recent": receipts[:5],
+        "samples": list(SAMPLE_FILES),
+        "rate": vat_rate(first),
+        "items": items,
+    }
+
+
+@api.get("/dashboard")
+def dashboard(
+    store: Store,
+    days: int = Query(30, ge=1, le=90),
+    period: str | None = Depends(selected_period),
+):
+    if period:
+        return period_report(store, period)
     return summary([invoice(row) for row in store.rows()], days)
 
 
-@app.get("/api/ledger")
+@api.get("/ledger")
 def entries(store: Store):
     return [invoice(row) for row in store.rows()]
 
@@ -85,22 +208,28 @@ def audit(store, name, data, provider="Offline", force=False):
     except InvalidDocument as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
+        logger.error("Audit extraction failed with %s", type(exc).__name__)
         raise HTTPException(
             502, "Extraction failed. Check your provider or try offline OCR."
         ) from exc
     return dict(**lookup(store, id), duplicate=duplicate)
 
 
-def read_file(file):
+def read_upload(file):
     data = file.file.read(12 * 1024**2 + 1)
     if len(data) > 12 * 1024**2:
         raise HTTPException(413, "File exceeds 12 MiB.")
+    return data
+
+
+def read_file(file):
+    data = read_upload(file)
     if not data.startswith((b"%PDF", b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")):
         raise HTTPException(415, "Choose a PDF, PNG or JPEG.")
     return data
 
 
-@app.post("/api/audit/upload")
+@api.post("/audit/upload")
 def upload(
     store: Store,
     file: UploadFile,
@@ -119,7 +248,7 @@ def sample_bytes(name):
     return SAMPLE_FILES[name].read_bytes()
 
 
-@app.post("/api/audit/sample/{sample_name}")
+@api.post("/audit/sample/{sample_name}")
 def sample(store: Store, sample_name: str, force: bool = False):
     return audit(store, sample_name, sample_bytes(sample_name), force=force)
 
@@ -137,23 +266,23 @@ def preview(data):
     )
 
 
-@app.post("/api/preview")
+@api.post("/preview")
 def uploaded_preview(file: UploadFile):
     return preview(read_file(file))
 
 
-@app.get("/api/preview/sample/{name}")
+@api.get("/preview/sample/{name}")
 def sample_preview(name: str):
     return preview(sample_bytes(name))
 
 
-@app.get("/api/preview/{id}")
+@api.get("/preview/{id}")
 def original(store: Store, id: int):
     lookup(store, id)
     return preview(store.source(id))
 
 
-@app.get("/api/exceptions")
+@api.get("/exceptions")
 def exceptions(store: Store):
     return [invoice(row) for row in store.rows() if row["state"] == "FLAGGED"]
 
@@ -166,7 +295,7 @@ class Review(BaseModel):
     reason: str = "Manual review"
 
 
-@app.post("/api/exceptions/{id}/resolve")
+@api.post("/exceptions/{id}/resolve")
 def resolve(store: Store, id: int, review: Review):
     lookup(store, id)
     try:
@@ -182,11 +311,7 @@ def resolve(store: Store, id: int, review: Review):
     return lookup(store, id)
 
 
-def safe_text(value):
-    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
-
-
-@app.get("/api/ledger/export")
+@api.get("/ledger/export")
 def export(store: Store, samples: bool = False):
     buf = io.StringIO(newline="")
     writer = csv.writer(buf)
@@ -208,8 +333,8 @@ def export(store: Store, samples: bool = False):
             writer.writerow(
                 [
                     inv["invoice_date"],
-                    safe_text(inv["supplier_name"]),
-                    safe_text(inv["invoice_number"]),
+                    tarms.safe_text(inv["supplier_name"]),
+                    tarms.safe_text(inv["invoice_number"]),
                     inv["supplier_tin"],
                     inv["currency"],
                     *(
@@ -224,3 +349,49 @@ def export(store: Store, samples: bool = False):
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@api.post("/tarms/import")
+def import_tarms(
+    store: Store, file: UploadFile, period: str | None = Depends(selected_period)
+):
+    period = period or tarms.current_period()
+    data = read_upload(file)
+    try:
+        schedule = tarms.parse_schedule(data, file.filename or "", period)
+    except tarms.InvalidSchedule as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        # Malformed ZIP/XML and CSV errors can contain private cell values.
+        logger.warning("Unreadable TaRMS schedule (%s)", type(exc).__name__)
+        raise HTTPException(422, "Unreadable TaRMS schedule.") from exc
+    report = period_report(store, period, schedule)
+    tarms.schedule_for(store, period, replace_with=schedule)
+    return report
+
+
+@api.get("/tarms/export")
+def export_tarms(
+    store: Store,
+    period: str | None = Depends(selected_period),
+    format: Literal["csv", "xlsx"] = "csv",
+):
+    period = period or tarms.current_period()
+    _, items = period_snapshot(store, period)
+    if format == "xlsx":
+        content = tarms.export_xlsx(items)
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    else:
+        content = tarms.export_csv(items)
+        media_type = "text/csv"
+    return Response(
+        content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="tarms-{period}.{format}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+app.include_router(api)
