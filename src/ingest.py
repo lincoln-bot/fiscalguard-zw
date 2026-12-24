@@ -1,6 +1,7 @@
 """SQLite document store with atomic status history and optimistic review locking."""
 
 import hashlib
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -9,7 +10,7 @@ from pathlib import Path
 from src.errors import AuditConflict
 from src.extractor import extract_invoice, is_sample
 from src.schemas import ExtractedInvoice
-from src.validator import validate_invoice
+from src.validator import FORMATS, valid_field, validate_invoice
 
 
 def file_hash(data: bytes) -> str:
@@ -29,6 +30,14 @@ class Ledger:
               extracted TEXT, validation TEXT, revision INTEGER NOT NULL DEFAULT 0,
               created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
               UNIQUE(workspace,digest));
+            CREATE INDEX IF NOT EXISTS fiscal_receipt ON invoices(
+              workspace, json_extract(extracted,'$.supplier_tin'),
+              ltrim(json_extract(extracted,'$.device_id'), '0'),
+              json_extract(extracted,'$.receipt_counter'));
+            CREATE TABLE IF NOT EXISTS audit_log(
+              invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+              edited_by TEXT NOT NULL, reason TEXT NOT NULL, field_name TEXT NOT NULL,
+              old_value TEXT, new_value TEXT, timestamp TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
             CREATE TABLE IF NOT EXISTS history(
               event INTEGER PRIMARY KEY, invoice_id INTEGER REFERENCES invoices(id),
               state TEXT, extracted TEXT, validation TEXT, occurred_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -61,6 +70,27 @@ class Ledger:
             (id,),
         )
 
+    def _duplicate(self, db, inv: ExtractedInvoice, exclude_id: int = 0) -> int | None:
+        # The expression index covers existing ledgers and follows corrections.
+        fields = ("supplier_tin", "device_id", "receipt_counter")
+        if not all(valid_field(key, getattr(inv, key)) for key in fields):
+            return None
+        row = db.execute(
+            """SELECT id FROM invoices WHERE workspace=?
+               AND json_extract(extracted,'$.supplier_tin')=?
+               AND ltrim(json_extract(extracted,'$.device_id'), '0')=?
+               AND json_extract(extracted,'$.receipt_counter')=?
+               AND id != ? ORDER BY id LIMIT 1""",
+            (
+                self.workspace,
+                inv.supplier_tin,
+                inv.device_id.lstrip("0"),
+                inv.receipt_counter,
+                exclude_id,
+            ),
+        ).fetchone()
+        return row["id"] if row else None
+
     def audit(
         self, name: str, data: bytes, provider: str = "Offline", *, force: bool = False
     ) -> tuple[int, bool]:
@@ -78,6 +108,11 @@ class Ledger:
             provider = "Demo"
         result = validate_invoice(inv)
         with self.connect() as db:
+            # Serialize the fiscal lookup and write, including concurrent uploads.
+            db.execute("BEGIN IMMEDIATE")
+            duplicate = self._duplicate(db, inv, existing["id"] if existing else 0)
+            if duplicate:
+                return duplicate, True
             if existing:
                 id = existing["id"]
                 cur = db.execute(
@@ -114,8 +149,19 @@ class Ledger:
             self.record(db, id)
             return id, False
 
-    def review(self, id: int, revision: int, edited: ExtractedInvoice | None) -> str:
+    def review(
+        self,
+        id: int,
+        revision: int,
+        edited: ExtractedInvoice | None,
+        *,
+        edited_by: str = "unspecified",
+        reason: str = "Manual review",
+    ) -> str:
+        if not edited_by.strip() or not reason.strip():
+            raise ValueError("Reviewer and reason cannot be blank.")
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT * FROM invoices WHERE id=? AND workspace=? AND state='FLAGGED' AND revision=?",
                 (id, self.workspace, revision),
@@ -124,20 +170,52 @@ class Ledger:
                 raise ValueError("Review changed. Refresh the queue.")
             state = "REJECTED"
             extracted, validation = row["extracted"], row["validation"]
+            changes = []
             if edited is not None:
                 inv = ExtractedInvoice.model_validate(edited.model_dump())
-                inv.qr_payload_raw = ExtractedInvoice.model_validate_json(
-                    extracted
-                ).qr_payload_raw
+                original = ExtractedInvoice.model_validate_json(extracted)
+                inv.qr_payload_raw = original.qr_payload_raw
+                before = original.model_dump()
+                for field, value in inv.model_dump().items():
+                    if value == before[field]:
+                        continue
+                    if field in FORMATS and not valid_field(field, value):
+                        raise ValueError(
+                            f"Invalid {field}: expected {FORMATS[field][1]}."
+                        )
+                    changes.append((field, before[field], value))
+                if self._duplicate(db, inv, id):
+                    raise ValueError("Duplicate fiscal receipt in this workspace.")
                 result = validate_invoice(inv)
                 state = (
                     "MANUALLY_APPROVED" if result.status == "APPROVED" else "FLAGGED"
                 )
                 extracted, validation = inv.model_dump_json(), result.model_dump_json()
+            else:
+                changes.append(("state", row["state"], state))
             if not db.execute(
                 "UPDATE invoices SET state=?,extracted=?,validation=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=?",
                 (state, extracted, validation, id, revision),
             ).rowcount:
                 raise ValueError("Review changed. Refresh the queue.")
+
+            def stored(value):
+                return json.dumps(value) if isinstance(value, list) else value
+
+            db.executemany(
+                """INSERT INTO audit_log(invoice_id, edited_by, reason, field_name,
+                   old_value, new_value) VALUES(?,?,?,?,?,?)""",
+                [
+                    (
+                        id,
+                        edited_by.strip(),
+                        reason.strip(),
+                        key,
+                        stored(old),
+                        stored(new),
+                    )
+                    for key, old, new in changes
+                ],
+            )
             self.record(db, id)
             return state

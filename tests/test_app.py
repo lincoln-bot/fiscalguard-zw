@@ -53,7 +53,7 @@ def test_posting_excludes_samples_and_handles_blank_receipt(tmp_path, monkeypatc
     monkeypatch.setenv("FISCALGUARD_WORKSPACE", "private")
     buf = BytesIO()
     Image.new("RGB", (200, 200), "white").save(buf, "PNG")
-    with patch("pytesseract.image_to_string", return_value=""):
+    with patch("src.extractor._ocr", return_value=("", 0)):
         Ledger(path, "private").audit("blank.png", buf.getvalue())
     app = AppTest.from_file(
         str(Path(__file__).resolve().parents[1] / "src/app.py"), default_timeout=15
@@ -117,10 +117,12 @@ def test_retry_failed_upload_offline(tmp_path, monkeypatch):
         generate.side_effect = APIError(503, {"error": {"message": "Unavailable"}})
         app.button[0].click().run()
         assert app.error[0].value == "Gemini API Error: Unavailable"
-        with patch("pytesseract.image_to_string", return_value="Vendor: Test"):
-            retry = next(b for b in app.button if b.label == "Retry Using Offline Fallback")
+        with patch("src.extractor._ocr", return_value=("Vendor: Test", 0.8)):
+            retry = next(
+                b for b in app.button if b.label == "Retry Using Offline Fallback"
+            )
             retry.click().run()
-        assert generate.call_count == 2
+        assert generate.call_count == 1
     assert not app.exception and not app.error
     ledger = Ledger(path, "retry")
     (row,) = ledger.rows()

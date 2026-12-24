@@ -1,14 +1,15 @@
 import re
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from src.config import (
     CONFIDENCE_THRESHOLD,
+    HARARE,
     MATH_TOLERANCE,
-    MIXED_VAT_TOLERANCE,
     REQUIRED_FDMS_FIELDS,
-    STANDARD_VAT_RATE,
     SUPPORTED_CURRENCIES,
+    ZIG_START,
+    vat_rate,
 )
 from src.schemas import (
     AuditSummary,
@@ -20,9 +21,10 @@ from src.schemas import (
 # Local screening profile. Preserve leading zeros on printed identifiers.
 FORMATS = {
     "supplier_tin": (r"[0-9]{10}", "10 digits"),
-    "device_id": (r"[0-9]{1,10}", "1–10 digits"),
+    "buyer_tin": (r"[0-9]{10}", "10 digits"),
+    "device_id": (r"[0-9]{4,10}", "4–10 digits"),
     "fiscal_day": (r"[1-9][0-9]{0,8}", "positive integer"),
-    "receipt_counter": (r"[1-9][0-9]{0,8}", "positive integer"),
+    "receipt_counter": (r"[1-9][0-9]{0,9}", "positive integer"),
     "verification_code": (
         r"[A-Za-z0-9]{8,32}",
         "8–32 alphanumeric characters or a readable QR code",
@@ -33,7 +35,60 @@ CROP_TIP = "Check that the top header and bottom fiscal footer of the receipt ar
 LINE_TOLERANCE = 0.10
 
 
-def dec(value: float) -> Decimal:
+def valid_field(field: str, value: object) -> bool:
+    text = str(value or "")
+    if field == "verification_code":
+        text = text.replace(" ", "").replace("-", "")
+    if not re.fullmatch(FORMATS[field][0], text) or not text.strip("0"):
+        return False
+    return field != "device_id" or int(text) > 1
+
+
+# FDMS verification links contain a padded device, DDMMYYYY, padded receipt
+# number and 16 hexadecimal verification characters. Never follow the URL.
+FDMS_QR = re.compile(
+    r"https://fdms\.zimra\.co\.zw/([0-9]{10})([0-9]{8})([0-9]{10})([a-f0-9]{16})",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def parse_fdms_qr(payload: str) -> tuple[int, int] | None:
+    match = FDMS_QR.fullmatch(payload)
+    if not match or not match[4].strip("0"):
+        return None
+    try:
+        datetime.strptime(match[2], "%d%m%Y")
+    except ValueError:
+        return None
+    device, counter = int(match[1]), int(match[3])
+    return (device, counter) if device > 1 and counter else None
+
+
+def fiscal_errors(inv: ExtractedInvoice) -> list[str]:
+    errors = []
+    qr = (inv.qr_payload_raw or "").strip()
+    ids = parse_fdms_qr(qr)
+    if qr and not ids:
+        errors.append("Invalid ZIMRA FDMS QR payload.")
+    if ids:
+        if not valid_field("device_id", inv.device_id) or ids[0] != int(inv.device_id):
+            errors.append("QR device id does not match the printed receipt.")
+        if ids[1] != inv.receipt_counter:
+            errors.append("QR receipt counter does not match the printed receipt.")
+    matching_qr = ids is not None and not errors
+    for field in REQUIRED_FDMS_FIELDS:
+        if field == "verification_code" and matching_qr and not inv.verification_code:
+            continue
+        if not valid_field(field, getattr(inv, field)):
+            hint = FORMATS[field][1]
+            message = f"Missing or invalid {field.replace('_', ' ')} ({hint})."
+            if field in {"supplier_tin", "device_id"}:
+                message += f" {CROP_TIP}"
+            errors.append(message)
+    return errors
+
+
+def dec(value: float | Decimal) -> Decimal:
     return Decimal(str(value))
 
 
@@ -45,8 +100,12 @@ def audit_summary(
     inv: ExtractedInvoice, errors: list[str], mixed: bool = False
 ) -> AuditSummary:
     def summary(title, explanation, action):
-        if any(CROP_TIP in error for error in errors):
-            action = f"{action} {CROP_TIP}"
+        if (
+            errors
+            and any(not getattr(inv, key) for key in REQUIRED_FDMS_FIELDS)
+            and fiscal_errors(inv)
+        ):
+            action = "Request a new fiscal invoice"
         return AuditSummary(
             verdict_title=title,
             plain_english_explanation=explanation,
@@ -108,23 +167,22 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
     if not inv.invoice_number or not inv.supplier_name:
         errors.append("Missing invoice number or supplier name.")
     try:
-        date.fromisoformat(inv.invoice_date)
+        issued = date.fromisoformat(inv.invoice_date)
     except ValueError:
+        issued = None
         errors.append("Missing or invalid invoice date.")
-    for field in REQUIRED_FDMS_FIELDS:
-        value = str(getattr(inv, field) or "")
-        pattern, hint = FORMATS[field]
-        if field == "verification_code":
-            qr = (inv.qr_payload_raw or "").strip()
-            # FG1 encodes synthetic fixture data, not fiscal verification.
-            if qr and not qr.startswith("FG1:"):
-                continue
-            value = value.replace(" ", "").replace("-", "")
-        if not re.fullmatch(pattern, value) or not value.strip("0"):
-            message = f"Missing or invalid {field.replace('_', ' ')} ({hint})."
-            if field in {"supplier_tin", "device_id"}:
-                message += f" {CROP_TIP}"
-            errors.append(message)
+    else:
+        tomorrow = datetime.now(HARARE).date() + timedelta(days=1)
+        if not ZIG_START <= issued <= tomorrow:
+            errors.append("Invoice date outside the allowed range.")
+
+    if inv.document_type == "TAX_INVOICE":
+        if not (inv.buyer_name or "").strip():
+            errors.append("Missing buyer name.")
+        if not valid_field("buyer_tin", inv.buyer_tin):
+            errors.append("Missing or invalid buyer tin (10 digits).")
+
+    errors.extend(fiscal_errors(inv))
     if inv.confidence_score < CONFIDENCE_THRESHOLD:
         errors.append(
             f"Extraction confidence {inv.confidence_score:.1%} below {CONFIDENCE_THRESHOLD:.0%}. Review the source."
@@ -135,7 +193,10 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
     differences = [Decimal(0)]
 
     def check(
-        label: str, actual: float, expected: Decimal, tolerance: float = MATH_TOLERANCE
+        label: str,
+        actual: float | Decimal,
+        expected: Decimal,
+        tolerance: float = MATH_TOLERANCE,
     ) -> None:
         expected = cents(expected)
         diff = abs(dec(actual) - expected)
@@ -143,16 +204,30 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
         if diff > dec(tolerance):
             errors.append(f"{label} mismatch. Expected {expected}, found {actual:.2f}.")
 
-    rate = dec(STANDARD_VAT_RATE)
+    # An unreadable date must never produce an approval.
+    rate = vat_rate(issued) if issued else Decimal(0)
+    credit = inv.document_type == "CREDIT_NOTE"
+    sign = -1 if credit and inv.subtotal < 0 else 1
     subtotal, vat = dec(inv.subtotal), dec(inv.vat_amount)
     net = taxable = printed = printed_taxable = Decimal(0)
+    reduced = any(item.tax in ("zero_rated", "exempt") for item in inv.line_items)
     for i, item in enumerate(inv.line_items, 1):
+        if item.tax not in ("standard", "zero_rated", "exempt"):
+            errors.append(f"Line {i} needs an explicit tax classification.")
+        # Credit notes may print positive unit prices and negative document totals.
         actual = dec(item.total)
         base = dec(item.quantity) * dec(item.unit_price)
+        if credit:
+            actual, base = abs(actual), abs(base)
         gross = cents(base * (1 + rate))
         base = cents(base)
-        inclusive = abs(actual - gross) < abs(actual - base)
-        check(f"Line {i}", item.total, gross if inclusive else base, LINE_TOLERANCE)
+        inclusive = item.tax == "standard" and abs(actual - gross) < abs(actual - base)
+        check(
+            f"Line {i}",
+            actual,
+            gross if inclusive else base,
+            0 if reduced else LINE_TOLERANCE,
+        )
         line_net = base if inclusive else actual
         printed += actual
         net += line_net
@@ -160,26 +235,21 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
             printed_taxable += actual
             taxable += line_net
     # Some POS subtotals sum the printed lines, others exclude embedded VAT.
-    if abs(subtotal - printed) < abs(subtotal - net):
+    if abs(subtotal - sign * printed) < abs(subtotal - sign * net):
         net, taxable = printed, printed_taxable
-    check("Subtotal", inv.subtotal, net)
-    total = subtotal + vat
-    # Tax categories may be absent even when only part of the sale is taxable.
-    # For tiny exempt lines the rounded VAT can equal the full standard rate.
-    labelled_mix = 0 < taxable < net
-    balanced = abs(dec(inv.total_amount) - total) <= dec(MIXED_VAT_TOLERANCE)
-    reduced_vat = balanced and vat < subtotal * rate
-    mixed = reduced_vat or (balanced and labelled_mix)
-    if not reduced_vat:
-        check("VAT", inv.vat_amount, taxable * rate)
+    check("Subtotal", inv.subtotal, sign * net, 0 if reduced else MATH_TOLERANCE)
+    check("VAT", inv.vat_amount, sign * taxable * rate, 0)
+    if not vat and inv.line_items and not reduced and not cents(taxable * rate):
+        errors.append("Zero VAT requires explicit zero_rated or exempt lines.")
+    mixed = reduced and 0 < taxable < net
     check(
         "Grand total",
         inv.total_amount,
-        total,
-        MIXED_VAT_TOLERANCE if mixed else MATH_TOLERANCE,
+        subtotal + vat,
+        0 if reduced else MATH_TOLERANCE,
     )
     math_check = "MIXED_VAT_VALID" if mixed else "VALID"
-    if len(errors) > prior_errors or not inv.line_items:
+    if len(errors) > prior_errors or not inv.line_items or not issued:
         math_check = "INVALID"
     return ValidationResult(
         audit_summary=audit_summary(inv, errors, mixed),

@@ -8,7 +8,8 @@ reportlab>=4.0.0
 pytest>=8.0.0
 google-genai
 openai
-pymupdf>=1.24.3
+pypdf>=6.0
+pdfplumber>=0.11
 qrcode[pil]>=7.4
 plotly
 pytesseract

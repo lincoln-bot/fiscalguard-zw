@@ -1,8 +1,8 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-Money = Annotated[float, Field(ge=0, le=1e12)]
+Money = Annotated[float, Field(ge=-1e12, le=1e12)]
 
 
 class StrictModel(BaseModel):
@@ -16,21 +16,25 @@ class LineItem(StrictModel):
     quantity: float = Field(gt=0, le=1e9)
     unit_price: Money
     total: Money
-    tax: Literal["standard", "zero", "exempt"] = "standard"
+    # Read older ledger rows with "zero", but require reclassification for approval.
+    tax: Literal["standard", "zero_rated", "exempt", "zero"] = "standard"
 
 
 def normalize_currency(value):
     if not isinstance(value, str):
         return value
     token = value.strip().upper()
-    if token in {"$", "US$", "USD$", "U.S.D", "USD"}:
+    if token in {"$", "US$", "USD"}:
         return "USD"
-    if token in {"ZIG", "ZWG", "Z$", "ZIG$"}:
+    if token in {"ZIG", "ZWG"}:
         return "ZiG"
     return value.strip()
 
 
 class ExtractedInvoice(StrictModel):
+    document_type: Literal["TAX_INVOICE", "CREDIT_NOTE", "RECEIPT"] = "TAX_INVOICE"
+    buyer_name: str | None = None
+    buyer_tin: str | None = None
     supplier_name: str
     invoice_number: str
     invoice_date: str
@@ -46,6 +50,15 @@ class ExtractedInvoice(StrictModel):
     total_amount: Money
     confidence_score: float = Field(default_factory=float, ge=0, le=1)
     qr_payload_raw: str | None = None
+
+    @model_validator(mode="after")
+    def check_signs(self):
+        if self.document_type != "CREDIT_NOTE" and (
+            min(self.subtotal, self.vat_amount, self.total_amount) < 0
+            or any(min(line.unit_price, line.total) < 0 for line in self.line_items)
+        ):
+            raise ValueError("Negative amounts require a credit note.")
+        return self
 
     @field_validator("currency", mode="before")
     @classmethod

@@ -1,4 +1,4 @@
-"""Generate deterministic fictional invoices with self-contained demo QR data."""
+"""Generate deterministic fictional invoices with printed buyer details."""
 
 import sys
 from pathlib import Path
@@ -6,14 +6,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import io
 import json
+from datetime import date
 
-import pymupdf
+import pdfplumber
 import qrcode
-from PIL import Image, ImageFilter
+from PIL import ImageFilter
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen.canvas import Canvas
 
-from src.config import DATA, SAMPLES, STANDARD_VAT_RATE
+from src.config import DATA, SAMPLES, vat_rate
 from src.schemas import ExtractedInvoice, LineItem
 
 CASES = [
@@ -48,6 +49,8 @@ def render(inv: ExtractedInvoice, path: Path) -> None:
     c.setFillColor("#18323d")
     c.drawString(24, 526, f"Supplier TIN: {inv.supplier_tin}")
     c.drawRightString(396, 526, f"Currency: {inv.currency}")
+    c.drawString(24, 509, f"Buyer Name: {inv.buyer_name}")
+    c.drawRightString(396, 509, f"Buyer TIN: {inv.buyer_tin}")
     for y, row in zip(
         (490, 462, 436),
         [("Description", "Qty", "Unit price", "Net")]
@@ -80,20 +83,25 @@ def render(inv: ExtractedInvoice, path: Path) -> None:
     ):
         c.drawString(24, 297 - i * 23, key.replace("_", " ").title() + ":")
         c.drawString(24, 286 - i * 23, str(getattr(inv, key) or "—"))
-    payload = "FG1:" + inv.model_dump_json(exclude={"qr_payload_raw"})
-    qr = qrcode.make(payload, box_size=6).get_image()
-    c.drawImage(ImageReader(qr), 163, 82, 240, 240)
+    if inv.device_id and inv.verification_code:
+        issued = date.fromisoformat(inv.invoice_date)
+        payload = (
+            f"https://fdms.zimra.co.zw/{inv.device_id:0>10}{issued:%d%m%Y}"
+            f"{inv.receipt_counter:010d}{inv.verification_code}"
+        )
+        qr = qrcode.make(payload, box_size=6).get_image()
+        c.drawImage(ImageReader(qr), 220, 125, 170, 170)
     c.drawString(24, 36, "DEMO ONLY   /   Fictional transaction   /   No tax claim")
     c.save()
     if path.suffix == ".pdf":
         path.write_bytes(buf.getvalue())
     else:
-        with pymupdf.open(stream=buf.getvalue(), filetype="pdf") as doc:
-            pix = doc[0].get_pixmap(dpi=144)
-            image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        with pdfplumber.open(buf) as doc:
+            image = doc.pages[0].to_image(resolution=144, antialias=True).original
             if inv.confidence_score < 0.8:
                 image.paste(
-                    image.crop((0, 0, 840, 620)).filter(ImageFilter.GaussianBlur(3))
+                    image.crop((0, 175, 840, 620)).filter(ImageFilter.GaussianBlur(3)),
+                    (0, 175),
                 )
             image.save(path)
 
@@ -102,17 +110,20 @@ def generate() -> None:
     SAMPLES.mkdir(parents=True, exist_ok=True)
     truth = {}
     for n, (supplier, product, price, currency, case) in enumerate(CASES, 1):
-        tax = case if case in ("zero", "exempt") else "standard"
+        tax = {"zero": "zero_rated", "exempt": "exempt"}.get(case, "standard")
+        issued = date(2025, 10, n)
         fee = 5 if currency == "USD" else 100
         net = price * 3 + fee
         vat = (
-            round((net if tax == "standard" else fee) * STANDARD_VAT_RATE, 2)
+            round((net if tax == "standard" else fee) * float(vat_rate(issued)), 2)
             + (case == "vat-error") * 4
         )
         inv = ExtractedInvoice(
             supplier_name=supplier,
             invoice_number=f"ZW-{2100 + n}",
-            invoice_date=f"2025-10-{n:02}",
+            invoice_date=issued.isoformat(),
+            buyer_name="Demo Buyer",
+            buyer_tin="2000123456",
             supplier_tin=str(2000000000 + n),
             device_id=None if case == "missing-device" else str(30000 + n),
             fiscal_day=72 + n,

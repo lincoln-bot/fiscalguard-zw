@@ -162,13 +162,21 @@ class Review(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0)
     edited: ExtractedInvoice | None
+    edited_by: str = "unspecified"
+    reason: str = "Manual review"
 
 
 @app.post("/api/exceptions/{id}/resolve")
 def resolve(store: Store, id: int, review: Review):
     lookup(store, id)
     try:
-        store.review(id, review.revision, review.edited)
+        store.review(
+            id,
+            review.revision,
+            review.edited,
+            edited_by=review.edited_by,
+            reason=review.reason,
+        )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return lookup(store, id)

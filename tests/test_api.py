@@ -177,7 +177,7 @@ def test_vision_failure_never_cached(client, monkeypatch, code, reason):
     busy = APIStatusError("sensitive data", response=response, body=None)
     with (
         patch("openai.OpenAI") as sdk,
-        patch("pytesseract.image_to_string") as ocr,
+        patch("src.extractor._ocr") as ocr,
     ):
         api = sdk.return_value.__enter__.return_value
         api.chat.completions.create.side_effect = busy
@@ -205,13 +205,16 @@ def test_json_errors(client, monkeypatch):
 
 
 def receipt_pdf(count):
-    import pymupdf
+    from reportlab.pdfgen.canvas import Canvas
 
-    with pymupdf.open() as pdf:
-        for i in range(count):
-            page = pdf.new_page(width=144, height=216 + i * 72)
-            page.insert_text((12, 20), f"Receipt page {i + 1}")
-        return pdf.tobytes()
+    buffer = io.BytesIO()
+    pdf = Canvas(buffer)
+    for i in range(count):
+        pdf.setPageSize((144, 216 + i * 72))
+        pdf.drawString(12, 20, f"Receipt page {i + 1}")
+        pdf.showPage()
+    pdf.save()
+    return buffer.getvalue()
 
 
 @pytest.mark.parametrize("count", [1, 2])
@@ -265,7 +268,7 @@ def test_force_refresh_keeps_id_and_previous_result_on_error(client, monkeypatch
         failed = client.post(path + "&force=true", files=files)
         assert failed.status_code == 503
         assert failed.json()["detail"] == "Gemini API Error: 503 Unavailable"
-        assert call.call_count == 2
+        assert call.call_count == 1
         assert client.post(path, files=files).json() == cached
         call.side_effect = None
         call.return_value.text = json.dumps(TRUTH["01-USD-valid.pdf"]["invoice"])
