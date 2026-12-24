@@ -572,11 +572,18 @@ details {
     flex-direction: column;
     gap: 10px;
   }
-  .stats section div + div {
+  .stats section > div + div {
     flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px 12px;
+  }
+  .stats section p {
+    grid-row: span 2;
+    align-self: center;
+  }
+  .stats section > div + div > div {
+    text-align: right;
   }
   strong {
     font-size: 20px;
@@ -754,4 +761,14 @@ section.recovery[role="alert"] {
   color: #182331;
   border-radius: 20px;
   box-shadow: 0 10px 40px #18233114;
+}
+.shell.login {
+  max-width: 460px;
+  margin: 12vh auto;
+}
+.runs.schedule :is(td, th):nth-child(n + 3):nth-child(-n + 5) {
+  display: table-cell;
+}
+.runs.schedule td {
+  white-space: nowrap;
 }

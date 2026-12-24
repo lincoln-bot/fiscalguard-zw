@@ -1,6 +1,7 @@
 """SQLite document store with atomic status history and optimistic review locking."""
 
 import hashlib
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -10,6 +11,35 @@ from src.errors import AuditConflict
 from src.extractor import extract_invoice, is_sample
 from src.schemas import ExtractedInvoice
 from src.validator import validate_invoice
+
+
+def fiscal_key(inv):
+    if (
+        inv.supplier_tin
+        and inv.device_id
+        and inv.device_id.isascii()
+        and inv.device_id.isdigit()
+        and inv.receipt_counter
+    ):
+        return json.dumps(
+            [inv.supplier_tin, inv.device_id.lstrip("0"), inv.receipt_counter]
+        )
+    return None
+
+
+def changes(old, new, path=""):
+    if isinstance(old, dict) and isinstance(new, dict):
+        for key in sorted(old.keys() | new.keys()):
+            yield from changes(
+                old.get(key), new.get(key), f"{path}.{key}" if path else key
+            )
+    elif isinstance(old, list) and isinstance(new, list):
+        from itertools import zip_longest
+
+        for index, (a, b) in enumerate(zip_longest(old, new)):
+            yield from changes(a, b, f"{path}[{index}]")
+    elif old != new:
+        yield path, json.dumps(old), json.dumps(new)
 
 
 def file_hash(data: bytes) -> str:
@@ -32,20 +62,81 @@ class Ledger:
             CREATE TABLE IF NOT EXISTS history(
               event INTEGER PRIMARY KEY, invoice_id INTEGER REFERENCES invoices(id),
               state TEXT, extracted TEXT, validation TEXT, occurred_at TEXT DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS audit_log(
+              id INTEGER PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+              edited_by TEXT NOT NULL CHECK(length(trim(edited_by))>0),
+              reason TEXT NOT NULL CHECK(length(trim(reason))>0), field_name TEXT NOT NULL,
+              old_value TEXT NOT NULL, new_value TEXT NOT NULL,
+              timestamp TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_log
+              BEGIN SELECT RAISE(ABORT, 'Audit log is append-only'); END;
+            CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_log
+              BEGIN SELECT RAISE(ABORT, 'Audit log is append-only'); END;
+            CREATE TRIGGER IF NOT EXISTS audit_no_replace BEFORE INSERT ON audit_log
+              WHEN EXISTS (SELECT 1 FROM audit_log WHERE id=NEW.id)
+              BEGIN SELECT RAISE(ABORT, 'Audit log is append-only'); END;
+            CREATE TABLE IF NOT EXISTS schedules(
+              workspace TEXT NOT NULL, period TEXT NOT NULL, entries TEXT NOT NULL,
+              PRIMARY KEY(workspace, period));
             """)
+            if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                    self._migrate(db)
+
+    def _migrate(self, db):
+        db.execute("ALTER TABLE invoices ADD COLUMN fiscal_key TEXT")
+        db.execute(
+            "CREATE UNIQUE INDEX fiscal_identity ON invoices(workspace,fiscal_key)"
+        )
+        # Recheck historical decisions under current rules. Preserve the original history.
+        for row in db.execute(
+            "SELECT * FROM invoices WHERE extracted IS NOT NULL ORDER BY id"
+        ):
+            data = json.loads(row["extracted"])
+            for item in data["line_items"]:
+                if item.get("tax") == "zero":
+                    item["tax"] = "zero_rated"
+            inv = ExtractedInvoice.model_validate(data)
+            result = validate_invoice(inv)
+            key = fiscal_key(inv)
+            if db.execute(
+                "SELECT 1 FROM invoices WHERE workspace=? AND fiscal_key=?",
+                (row["workspace"], key),
+            ).fetchone():
+                key = None
+                result.status = "FLAGGED"
+                result.failure_reasons.append("Duplicate fiscal identity.")
+            state = "REJECTED" if row["state"] == "REJECTED" else "FLAGGED"
+            db.execute(
+                """UPDATE invoices SET fiscal_key=?,extracted=?,validation=?,state=?,
+                       revision=revision+1 WHERE id=?""",
+                (
+                    key,
+                    inv.model_dump_json(),
+                    result.model_dump_json(),
+                    state,
+                    row["id"],
+                ),
+            )
+            self.record(db, row["id"])
+        db.execute("PRAGMA user_version=1")
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
             db.row_factory = sqlite3.Row
             yield db
 
-    def rows(self) -> list[sqlite3.Row]:
-        with self.connect() as db:
-            return db.execute(
-                "SELECT id,filename,state,extracted,validation,revision,created_at,updated_at,provider,digest FROM invoices WHERE workspace=? AND validation IS NOT NULL ORDER BY id DESC",
-                (self.workspace,),
-            ).fetchall()
+    def rows(self, db=None) -> list[sqlite3.Row]:
+        if db is None:
+            with self.connect() as conn:
+                return self.rows(conn)
+        return db.execute(
+            "SELECT id,filename,state,extracted,validation,revision,created_at,updated_at,provider,digest FROM invoices WHERE workspace=? AND validation IS NOT NULL ORDER BY id DESC",
+            (self.workspace,),
+        ).fetchall()
 
     def source(self, id: int) -> bytes:
         with self.connect() as db:
@@ -77,7 +168,19 @@ class Ledger:
         if is_sample(data):
             provider = "Demo"
         result = validate_invoice(inv)
+        key = fiscal_key(inv)
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            other = db.execute(
+                "SELECT id FROM invoices WHERE workspace=? AND fiscal_key=?",
+                (self.workspace, key),
+            ).fetchone()
+            if other and (not existing or existing["id"] != other["id"]):
+                if existing:
+                    raise AuditConflict(
+                        "Another receipt already has this fiscal identity."
+                    )
+                return other["id"], True
             if existing:
                 id = existing["id"]
                 cur = db.execute(
@@ -103,8 +206,8 @@ class Ledger:
                 id = cur.lastrowid
             self.record(db, id)
             db.execute(
-                "UPDATE invoices SET state='EXTRACTED',extracted=? WHERE id=?",
-                (inv.model_dump_json(), id),
+                "UPDATE invoices SET state='EXTRACTED',extracted=?,fiscal_key=? WHERE id=?",
+                (inv.model_dump_json(), key, id),
             )
             self.record(db, id)
             db.execute(
@@ -114,8 +217,19 @@ class Ledger:
             self.record(db, id)
             return id, False
 
-    def review(self, id: int, revision: int, edited: ExtractedInvoice | None) -> str:
+    def review(
+        self,
+        id: int,
+        revision: int,
+        edited: ExtractedInvoice | None,
+        *,
+        edited_by: str,
+        reason: str,
+    ) -> str:
+        if not reason.strip() or not edited_by.strip():
+            raise ValueError("Reviewer and reason are required.")
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT * FROM invoices WHERE id=? AND workspace=? AND state='FLAGGED' AND revision=?",
                 (id, self.workspace, revision),
@@ -124,20 +238,41 @@ class Ledger:
                 raise ValueError("Review changed. Refresh the queue.")
             state = "REJECTED"
             extracted, validation = row["extracted"], row["validation"]
+            key = row["fiscal_key"]
+            edits = []
             if edited is not None:
                 inv = ExtractedInvoice.model_validate(edited.model_dump())
-                inv.qr_payload_raw = ExtractedInvoice.model_validate_json(
-                    extracted
-                ).qr_payload_raw
+                original = ExtractedInvoice.model_validate_json(extracted)
+                if (
+                    inv.confidence_score != original.confidence_score
+                    or inv.qr_payload_raw != original.qr_payload_raw
+                ):
+                    raise ValueError(
+                        "Extraction confidence and QR evidence are read-only."
+                    )
+                key = fiscal_key(inv)
+                if db.execute(
+                    "SELECT 1 FROM invoices WHERE workspace=? AND fiscal_key=? AND id<>?",
+                    (self.workspace, key, id),
+                ).fetchone():
+                    raise ValueError("Duplicate fiscal identity.")
                 result = validate_invoice(inv)
                 state = (
                     "MANUALLY_APPROVED" if result.status == "APPROVED" else "FLAGGED"
                 )
                 extracted, validation = inv.model_dump_json(), result.model_dump_json()
-            if not db.execute(
-                "UPDATE invoices SET state=?,extracted=?,validation=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=?",
-                (state, extracted, validation, id, revision),
-            ).rowcount:
-                raise ValueError("Review changed. Refresh the queue.")
+                edits.extend(changes(original.model_dump(), inv.model_dump()))
+            if state != row["state"]:
+                edits.extend(changes(row["state"], state, "state"))
+            db.execute(
+                """UPDATE invoices SET state=?,extracted=?,validation=?,fiscal_key=?,
+                       revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?""",
+                (state, extracted, validation, key, id),
+            )
+            db.executemany(
+                """INSERT INTO audit_log(invoice_id,edited_by,reason,field_name,old_value,new_value)
+                            VALUES (?,?,?,?,?,?)""",
+                [(id, edited_by.strip(), reason.strip(), *edit) for edit in edits],
+            )
             self.record(db, id)
             return state

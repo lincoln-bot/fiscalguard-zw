@@ -2,7 +2,6 @@
 .env
 .env.*
 !.env.example
-.streamlit/secrets.toml
 
 # SQLite ledgers and transaction files
 *.db

@@ -2,7 +2,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-Money = Annotated[float, Field(ge=0, le=1e12)]
+Money = Annotated[float, Field(ge=-1e12, le=1e12)]
 
 
 class StrictModel(BaseModel):
@@ -16,21 +16,26 @@ class LineItem(StrictModel):
     quantity: float = Field(gt=0, le=1e9)
     unit_price: Money
     total: Money
-    tax: Literal["standard", "zero", "exempt"] = "standard"
+    tax: Literal["standard", "zero_rated", "exempt"] = "standard"
 
 
 def normalize_currency(value):
     if not isinstance(value, str):
         return value
     token = value.strip().upper()
-    if token in {"$", "US$", "USD$", "U.S.D", "USD"}:
+    if token in {"$", "US$", "USD"}:
         return "USD"
-    if token in {"ZIG", "ZWG", "Z$", "ZIG$"}:
+    if token in {"ZIG", "ZWG"}:
         return "ZiG"
     return value.strip()
 
 
-class ExtractedInvoice(StrictModel):
+class InvoiceFields(StrictModel):
+    document_type: Literal["INVOICE", "CREDIT_NOTE"] = "INVOICE"
+    original_rate: float | None = None
+    buyer_name: str | None = None
+    buyer_tin: str | None = None
+    receipt_global_no: int | None = None
     supplier_name: str
     invoice_number: str
     invoice_date: str
@@ -44,13 +49,16 @@ class ExtractedInvoice(StrictModel):
     subtotal: Money
     vat_amount: Money
     total_amount: Money
-    confidence_score: float = Field(default_factory=float, ge=0, le=1)
-    qr_payload_raw: str | None = None
 
     @field_validator("currency", mode="before")
     @classmethod
     def canonical_currency(cls, value):
         return normalize_currency(value)
+
+
+class ExtractedInvoice(InvoiceFields):
+    confidence_score: float = Field(default_factory=float, ge=0, le=1)
+    qr_payload_raw: str | None = None
 
 
 class AuditSummary(StrictModel):

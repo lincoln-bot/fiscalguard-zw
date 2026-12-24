@@ -7,16 +7,21 @@ import qrcode
 from PIL import Image
 from pydantic import ValidationError
 
-from src.config import REQUIRED_FDMS_FIELDS, SAMPLES, STANDARD_VAT_RATE
+from src.config import REQUIRED_FDMS_FIELDS, SAMPLES, get_expected_vat_rate
 from src.extractor import decode_qr, extract_invoice, offline, render_document
 from src.ingest import Ledger, file_hash
 from src.schemas import ExtractedInvoice
 from src.validator import validate_invoice
 
 
-@pytest.fixture
-def valid():
+@pytest.fixture(scope="module")
+def sample_receipt():
     return extract_invoice((SAMPLES / "01-USD-valid.pdf").read_bytes())
+
+
+@pytest.fixture
+def valid(sample_receipt):
+    return sample_receipt.model_copy(deep=True)
 
 
 @pytest.mark.parametrize("field", REQUIRED_FDMS_FIELDS)
@@ -57,14 +62,14 @@ def test_failure(valid, field, value, reason):
 def test_thresholds(valid, currency):
     valid.currency = currency
     valid.confidence_score = 0.85
-    valid.total_amount = 47.17
+    valid.total_amount = 47.15
     assert validate_invoice(valid).status == "APPROVED"
     valid.total_amount = 47.18
     result = validate_invoice(valid)
     assert result.status == "FLAGGED" and result.math_discrepancy == 0.03
 
 
-@pytest.mark.parametrize("tax", ["zero", "exempt"])
+@pytest.mark.parametrize("tax", ["zero_rated", "exempt"])
 def test_mixed_tax(valid, tax):
     valid.line_items[0].tax = tax
     assert validate_invoice(valid).status == "FLAGGED"
@@ -79,7 +84,7 @@ def test_mixed_tax(valid, tax):
     "changes",
     [
         {"total_amount": "3.14"},
-        {"subtotal": -1},
+        {"subtotal": -1e13},
         {"confidence_score": 1.01},
         {"vat_amount": float("nan")},
         {"extra": 1},
@@ -101,11 +106,14 @@ def test_duplicates_and_approval(tmp_path):
     (row,) = db.rows()
     assert db.source(id) == data and row["digest"] == file_hash(data)
     inv = ExtractedInvoice.model_validate_json(row["extracted"])
-    assert db.review(id, 0, inv) == "FLAGGED"
+    assert db.review(id, 0, inv, edited_by="Alex", reason="Checked source") == "FLAGGED"
     with pytest.raises(ValueError):
-        db.review(id, 0, None)
+        db.review(id, 0, None, edited_by="Alex", reason="Unusable")
     inv.device_id = "1234"
-    assert db.review(id, 1, inv) == "MANUALLY_APPROVED"
+    assert (
+        db.review(id, 1, inv, edited_by="Alex", reason="Corrected OCR")
+        == "MANUALLY_APPROVED"
+    )
     assert Ledger(tmp_path / "db", "other").rows() == []
     with db.connect() as conn:
         assert [
@@ -116,9 +124,9 @@ def test_duplicates_and_approval(tmp_path):
 def test_rejection(tmp_path):
     db = Ledger(tmp_path / "db")
     id, _ = db.audit("test", (SAMPLES / "12-ZiG-blurry.png").read_bytes())
-    assert db.review(id, 0, None) == "REJECTED"
+    assert db.review(id, 0, None, edited_by="Alex", reason="Unusable") == "REJECTED"
     with pytest.raises(ValueError):
-        db.review(id, 1, None)
+        db.review(id, 1, None, edited_by="Alex", reason="Unusable")
 
 
 def test_no_zbar(monkeypatch):
@@ -137,7 +145,9 @@ def test_unknown_qr_and_ocr(monkeypatch):
     ):
         inv = extract_invoice(buf.getvalue(), "OpenAI")
         assert (
-            inv.qr_payload_raw and inv.vat_amount == 1.50 and inv.total_amount == 11.50
+            inv.qr_payload_raw is None
+            and inv.vat_amount == 1.50
+            and inv.total_amount == 11.50
         )
         assert inv.line_items[0].total == 10 and inv.supplier_tin == "1234567890"
         assert validate_invoice(inv).status == "FLAGGED"
@@ -204,7 +214,7 @@ def test_flatten_transparency(fmt):
 def test_gemini_fallback_and_nullable_schema(monkeypatch):
     import json
 
-    from google.genai import errors, types
+    from google.genai import types
 
     monkeypatch.setenv("GEMINI_API_KEY", "mock")
     photo = BytesIO()
@@ -217,13 +227,11 @@ def test_gemini_fallback_and_nullable_schema(monkeypatch):
     # Mock below schema conversion so unsupported Pydantic keywords fail this test.
     with patch("google.genai._api_client.BaseApiClient.request") as request:
         request.side_effect = [
-            errors.APIError(503, {"error": {"message": "Unavailable"}}),
             response,
         ]
         assert extract_invoice(photo.getvalue(), "Gemini") == invoice
     assert [call.args[1] for call in request.call_args_list] == [
         "models/gemini-3.8-flash:generateContent",
-        "models/gemini-2.5-flash:generateContent",
     ]
     schema = request.call_args.args[2]["generationConfig"]["responseSchema"]
     assert schema["properties"]["device_id"]["nullable"]
@@ -287,7 +295,7 @@ def test_gemini_invoice_request_and_response(monkeypatch):
     for key in ("additionalProperties", "additional_properties", "$ref", "$defs"):
         assert f'"{key}":' not in serialized
     assert isinstance(result, ExtractedInvoice)
-    assert result.model_dump() == invoice
+    assert result == ExtractedInvoice.model_validate(invoice)
 
 
 @pytest.mark.parametrize("total", [41.70, 41.75, 41.80])
@@ -295,9 +303,9 @@ def test_mixed_vat_without_line_tax_labels(valid, total):
     valid.vat_amount = 0.75
     valid.total_amount = total
     result = validate_invoice(valid)
-    assert result.status == "APPROVED"
-    assert result.math_check == "MIXED_VAT_VALID"
-    assert result.math_discrepancy <= 0.05
+    assert result.status == "FLAGGED"
+    assert result.math_check == "INVALID"
+    assert result.math_discrepancy == 5.4
 
     valid.line_items[0].quantity = 2
     result = validate_invoice(valid)
@@ -353,7 +361,7 @@ def test_vision_confidence(valid, score):
             exclude={"confidence_score"} if score is None else set()
         )
         result = online(Image.new("RGB", (64, 64)), "Gemini")
-    assert result.confidence_score == (score or 0.95)
+    assert result.confidence_score == (score or 0)
 
 
 @pytest.mark.parametrize(
@@ -368,7 +376,7 @@ def test_openai_confidence_requires_core_fields(valid, missing):
             update={"confidence_score": 0.0, **missing}
         )
         result = online(Image.new("RGB", (64, 64)), "OpenAI")
-    assert result.confidence_score == (0 if missing else 0.95)
+    assert result.confidence_score == 0
 
 
 @pytest.mark.parametrize(
@@ -376,12 +384,9 @@ def test_openai_confidence_requires_core_fields(valid, missing):
     [
         ("$", "USD"),
         ("US$", "USD"),
-        (" usd$ ", "USD"),
-        ("U.s.D", "USD"),
+        (" usd ", "USD"),
         ("ZWG", "ZiG"),
         ("zig", "ZiG"),
-        (" Z$ ", "ZiG"),
-        ("ZiG$", "ZiG"),
     ],
 )
 def test_receipt_currency(valid, symbol, expected):
@@ -393,11 +398,11 @@ def test_receipt_currency(valid, symbol, expected):
     assert scanned.total_amount == 11.5
 
 
-@pytest.mark.parametrize("tax", ["zero", "exempt"])
+@pytest.mark.parametrize("tax", ["zero_rated", "exempt"])
 def test_mixed_summary_at_tolerance(valid, tax):
     valid.line_items[0].tax = tax
     valid.vat_amount = 0.75
-    valid.total_amount = 41.80
+    valid.total_amount = 41.75
     result = validate_invoice(valid)
     assert result.status == "APPROVED"
     assert result.math_check == "MIXED_VAT_VALID"
@@ -417,8 +422,8 @@ def test_audit_summary(valid):
     assert "47.15" in mismatch.plain_english_explanation
     valid.verification_code = None
     missing = validate_invoice(valid).audit_summary
-    assert "verification code" in missing.verdict_title
-    assert "FDMS" in missing.recommended_action
+    assert "verification code" in missing.plain_english_explanation
+    assert missing.recommended_action == "Request a new fiscal invoice"
 
 
 def test_large_phone_photo(valid, monkeypatch):
@@ -509,29 +514,31 @@ def test_mixed_vat_when_tax_rounds_to_full_rate(valid):
     valid.line_items[0].unit_price = valid.line_items[0].total = 36.04
     valid.subtotal = 36.05
     valid.vat_amount = 5.41
-    valid.total_amount = 41.51
+    valid.total_amount = 41.46
     assert validate_invoice(valid).math_check == "MIXED_VAT_VALID"
 
 
 @pytest.mark.parametrize("gross", [False, True])
 @pytest.mark.parametrize("offset", [-0.11, -0.10, 0, 0.10, 0.11])
-def test_retail_line_tolerance(valid, gross, offset):
+def test_retail_line_exact_cents(valid, gross, offset):
     line = valid.line_items[0]
     line.total = round((41.40 if gross else 36) + offset, 2)
     if not gross:
         valid.subtotal = round(line.total + 5, 2)
-        valid.vat_amount = round(valid.subtotal * STANDARD_VAT_RATE, 2)
+        valid.vat_amount = round(
+            valid.subtotal * float(get_expected_vat_rate(valid.invoice_date)), 2
+        )
         valid.total_amount = round(valid.subtotal + valid.vat_amount, 2)
     result = validate_invoice(valid)
     assert result.math_discrepancy == pytest.approx(abs(offset))
-    if abs(offset) <= 0.10:
+    if offset == 0:
         assert result.status == "APPROVED"
     else:
         assert result.status == "FLAGGED"
         assert result.failure_reasons[0].startswith("Line 1 mismatch")
 
 
-@pytest.mark.parametrize("code", ["Zx123456", "G" * 16, "a7" * 16])
+@pytest.mark.parametrize("code", ["A7C2-3D4B-FF32-1453", "a7" * 8])
 def test_printed_verification_code(valid, code):
     valid.qr_payload_raw = None
     valid.verification_code = code
@@ -539,12 +546,12 @@ def test_printed_verification_code(valid, code):
 
 
 @pytest.mark.parametrize("code", [None, "A" * 7, "B" * 33, "bad!code"])
-def test_qr_replaces_only_verification_code(valid, code):
+def test_invalid_qr_cannot_replace_verification_code(valid, code):
     valid.verification_code = code
     valid.qr_payload_raw = "   "
     assert validate_invoice(valid).status == "FLAGGED"
     valid.qr_payload_raw = "https://fdms.zimra.co.zw/receipt/12345678"
-    assert validate_invoice(valid).status == "APPROVED"
+    assert validate_invoice(valid).status == "FLAGGED"
 
 
 @pytest.mark.parametrize("field", ["device_id", "supplier_tin"])
@@ -554,19 +561,15 @@ def test_qr_still_requires_identifiers(valid, field):
     setattr(valid, field, None)
     result = validate_invoice(valid)
     assert result.status == "FLAGGED"
-    assert len(result.failure_reasons) == 1
     assert field.replace("_", " ") in result.failure_reasons[0]
-    tip = "Check that the top header and bottom fiscal footer of the receipt are not cropped out."
-    assert tip in result.failure_reasons[0]
-    assert tip in result.audit_summary.recommended_action
+    assert result.audit_summary.recommended_action == "Request a new fiscal invoice"
 
 
 def test_decoded_qr_verifies_receipt(valid, monkeypatch):
-    payload = "https://fdms.zimra.co.zw/receipt/12345678"
+    payload = f"https://invoice.zimra.co.zw/0000030001011020250000000001{valid.verification_code}"
     buf = BytesIO()
     qrcode.make(payload).save(buf, "PNG")
     monkeypatch.setenv("OPENAI_API_KEY", "mock")
-    valid.verification_code = None
     valid.qr_payload_raw = None
     with patch("src.extractor.online", return_value=valid):
         receipt = extract_invoice(buf.getvalue(), "OpenAI")

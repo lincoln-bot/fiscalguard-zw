@@ -4,16 +4,25 @@ import json
 import os
 import re
 import warnings
+from math import ceil
 from typing import Literal
 
-import pymupdf
+from pdf2image import convert_from_bytes
+from pdf2image.exceptions import (
+    PDFPageCountError,
+    PDFPopplerTimeoutError,
+    PDFSyntaxError,
+)
 from PIL import Image, ImageOps, UnidentifiedImageError
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
-from src.config import REQUIRED_FDMS_FIELDS, SAMPLES
+from src.config import SAMPLES
 from src.errors import InvalidDocument, VisionError
-from src.schemas import ExtractedInvoice, LineItem
+from src.schemas import ExtractedInvoice, LineItem, normalize_currency
 
-GEMINI_MODELS = ("gemini-3.8-flash", "gemini-2.5-flash")
+Provider = Literal["Offline", "Gemini", "OpenAI", "OpenAIThenGemini"]
+GEMINI_MODEL = "gemini-3.8-flash"
 
 GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
 OPENROUTER_FREE_MODELS = (
@@ -33,52 +42,61 @@ prices and line totals exactly, including VAT-inclusive totals and POS rounding.
 Use the pre-tax subtotal and standard tax unless explicitly zero or exempt. Preserve
 the printed currency (USD, ZiG or unsupported code). Never repair math.
 If prices use $ or US$ without ZiG/ZWG, output currency as USD.
-If prices use ZiG, ZWG, or Z$, output currency as ZiG.
+Use ZiG for ZiG or ZWG only. Preserve Z$ and ZWL as unsupported.
+Copy buyer_name and buyer_tin separately from supplier details. Preserve receipt_global_no
+separately from the daily receipt_counter. Use zero_rated or exempt only when printed.
+Use CREDIT_NOTE for credit notes, negative line totals, positive quantities and signed
+amounts. Only supply original_rate as a fraction when printed on a credit note.
 Always return null for qr_payload_raw. Use null for missing fiscal fields,
 0 for missing amounts and empty strings for missing text.
 Return confidence_score between 0 and 1 based on readability.
 Lower confidence for ambiguous values."""
 
 
-def _normalize_confidence(inv: ExtractedInvoice) -> ExtractedInvoice:
-    if inv.confidence_score or not (
-        inv.supplier_name and inv.total_amount > 0 and inv.currency
-    ):
-        return inv
-    # Estimate completeness from the five fiscal identifiers and two document fields.
-    fields = (*REQUIRED_FDMS_FIELDS, "invoice_number", "invoice_date")
-    present = sum(bool(getattr(inv, field)) for field in fields)
-    return inv.model_copy(update={"confidence_score": (88 + present) / 100})
-
-
 def render_document(data: bytes) -> Image.Image:
     if not data or len(data) > 12 * 1024**2:
         raise ValueError("Choose a file up to 12 MiB.")
     if data.startswith(b"%PDF"):
-        with pymupdf.open(stream=data, filetype="pdf") as doc:
-            if doc.needs_pass or not len(doc):
-                raise ValueError("Upload an unlocked PDF with at least one page.")
-            # Bound the preview canvas before allocating any page pixels.
-            sizes = [
-                (page.rect * pymupdf.Matrix(200 / 72, 200 / 72)).irect for page in doc
-            ]
-            width, height = max(r.width for r in sizes), sum(r.height for r in sizes)
+        try:
+            pdf = PdfReader(io.BytesIO(data))
+            if pdf.is_encrypted or not pdf.pages or len(pdf.pages) > 30:
+                raise ValueError("Upload an unlocked PDF with 1 to 30 pages.")
+            sizes = []
+            for page in pdf.pages:
+                w, h = (
+                    ceil(float(n) * page.user_unit * 200 / 72)
+                    for n in (page.mediabox.width, page.mediabox.height)
+                )
+                if min(w, h) <= 0 or max(w, h) > 24000:
+                    raise ValueError("Invalid PDF page size.")
+                sizes.append((h, w) if page.rotation % 180 else (w, h))
+            width, height = max(w for w, h in sizes), sum(h for w, h in sizes)
             if width * height > 24_000_000:
                 raise ValueError(
                     "PDF is too large at 200 DPI. Split it into smaller files."
                 )
+            pages = convert_from_bytes(data, dpi=200, timeout=20, strict=True)
+            if [part.size for part in pages] != sizes:
+                raise ValueError("Inconsistent PDF page sizes.")
             image = Image.new("RGB", (width, height), "white")
             boxes = []
             top = 0
-            for page in doc:
-                pix = page.get_pixmap(dpi=200, colorspace=pymupdf.csRGB, alpha=False)
-                part = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            for part in pages:
                 image.paste(part, (0, top))
-                boxes.append((0, top, pix.width, top + pix.height))
-                top += pix.height
-                del pix, part
+                boxes.append((0, top, part.width, top + part.height))
+                top += part.height
             image.info.update(dpi=(200, 200), pdf_pages=boxes)
             return image
+        except (
+            PdfReadError,
+            PDFPageCountError,
+            PDFPopplerTimeoutError,
+            PDFSyntaxError,
+            IndexError,
+            OverflowError,
+            OSError,
+        ) as exc:
+            raise InvalidDocument("Unreadable PDF.") from exc
     formats = ["JPEG", "PNG"]
     if data[4:8] == b"ftyp":  # HEIC/HEIF file type box
         try:
@@ -118,14 +136,12 @@ def decode_qr(image: Image.Image) -> str | None:
             RuntimeWarning,
         )
         return None
-    for result in results:
-        try:
-            payload = result.data.decode("utf8").strip()
-        except UnicodeDecodeError:
-            continue
-        if payload:
-            return payload
-    return None
+    if not results:
+        return None
+    # Ambiguous or non-text payloads must fail validation, never silently disappear.
+    if len(results) != 1:
+        return "[multiple QR codes]"
+    return results[0].data.decode("utf8", errors="replace").strip() or "[empty QR code]"
 
 
 def _gemini_schema() -> dict:
@@ -223,7 +239,7 @@ def _vision_error(provider, exc):
 def _checked_invoice(inv):
     if not inv or not (inv.supplier_name or inv.line_items or inv.total_amount):
         raise ValueError("No invoice data returned.")
-    return _normalize_confidence(inv)
+    return inv
 
 
 def online(image: Image.Image, provider: str) -> ExtractedInvoice:
@@ -243,18 +259,15 @@ def online(image: Image.Image, provider: str) -> ExtractedInvoice:
         with genai.Client(
             api_key=os.getenv("GEMINI_API_KEY"), http_options={"timeout": 25000}
         ) as client:
-            for model in GEMINI_MODELS:
-                try:
-                    response = client.models.generate_content(
-                        model=model, contents=contents, config=config
-                    )
-                    return _checked_invoice(
-                        ExtractedInvoice.model_validate_json(response.text or "")
-                    )
-                except Exception as exc:
-                    failures.append((model, _vision_error(provider, exc)))
-                    if model == GEMINI_MODELS[-1]:
-                        raise VisionError.from_attempts(failures) from exc
+            try:
+                response = client.models.generate_content(
+                    model=GEMINI_MODEL, contents=contents, config=config
+                )
+                return _checked_invoice(
+                    ExtractedInvoice.model_validate_json(response.text or "")
+                )
+            except Exception as exc:
+                raise _vision_error(provider, exc) from exc
     from openai import OpenAI
 
     urls = [f"data:{mime};base64," + base64.b64encode(p).decode() for p in pages]
@@ -275,7 +288,9 @@ def online(image: Image.Image, provider: str) -> ExtractedInvoice:
 
     with OpenAI(
         base_url=base_url or None,
-        api_key=os.getenv("OPENAI_API_KEY"), timeout=20, max_retries=0
+        api_key=os.getenv("OPENAI_API_KEY"),
+        timeout=20,
+        max_retries=0,
     ) as client:
         for model in models:
             try:
@@ -338,49 +353,85 @@ def online(image: Image.Image, provider: str) -> ExtractedInvoice:
 def offline(text: str) -> ExtractedInvoice:
     """Conservative label reader. Unstructured input always needs review."""
 
-    def field(label: str, pattern: str = r"[^\n]+") -> str:
-        m = re.search(rf"(?im)^\s*(?:{label})[ \t:#-]+({pattern})", text)
-        return m[1].strip() if m else ""
+    text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
 
-    symbol = r"(?:USD?\$|Z(?:IG)?\$|U\.S\.D|USD|ZiG|ZWG|\$)"
+    def field(label: str, pattern: str = r"[^\n:]+") -> str:
+        # Consume at most one line break. A missing value must not eat another label.
+        values = re.findall(
+            rf"(?im)^(?:{label})(?:[ \t]*[:#][ \t]*\n?|[ \t]+|\n)({pattern})$", text
+        )
+        return values[0].strip() if len(values) == 1 else ""
 
-    def amount(label: str) -> float:
-        raw = field(label, rf"(?:{symbol}\s*)?[\d,]+(?:\.\d+)?")
-        number = re.search(r"\d+(?:\.\d+)?", raw.replace(",", ""))
-        return float(number[0]) if number else 0
+    symbol = r"(?:US\$|Z\$|ZWL|USD|ZiG|ZWG|\$)"
 
-    currency = re.search(rf"(?<!\w){symbol}(?![a-z])", text, re.IGNORECASE)
+    def amount(label):
+        raw = field(
+            label,
+            rf"(?:{symbol}[ \t]*)?-?(?:[0-9]+|[0-9]{{1,3}}(?:,[0-9]{{3}})+)(?:\.[0-9]+)?",
+        )
+        return (
+            float(re.sub(symbol, "", raw, flags=re.IGNORECASE).replace(",", ""))
+            if raw
+            else None
+        )
+
+    tokens = re.findall(rf"(?<!\w){symbol}(?![a-z])", text, re.IGNORECASE)
+    currency = field("Currency") or (tokens[0] if tokens else "")
+    if any(normalize_currency(t) != normalize_currency(currency) for t in tokens):
+        currency = "Conflicting currencies"
     items = []
-    for desc, qty, unit, total in re.findall(
-        r"(?m)^([^\n]+?) +([0-9]+) +([0-9]+\.\d{2}) +([0-9]+\.\d{2}) *$", text
+    for desc, qty, unit, total, tax in re.findall(
+        r"(?im)^(.+?)[ \t]+([0-9]+(?:\.[0-9]+)?)[ \t]+(-?[0-9]+\.[0-9]{2})[ \t]+(-?[0-9]+\.[0-9]{2})(?:[ \t]+(zero[_ -]rated|standard|exempt))?$",
+        text,
     ):
-        if int(qty) > 0:
-            items.append(
-                LineItem(
-                    description=desc,
-                    quantity=float(qty),
-                    unit_price=float(unit),
-                    total=float(total),
-                )
+        items.append(
+            LineItem(
+                description=desc,
+                quantity=float(qty),
+                unit_price=float(unit),
+                total=float(total),
+                tax=re.sub("[ -]", "_", tax.lower()) or "standard",
             )
+        )
+    subtotal, vat, total = (
+        amount("Sub[ -]?total"),
+        amount("VAT(?: Amount)?"),
+        amount("(?:Grand )?Total(?: Amount)?"),
+    )
+    rate = field("Original VAT Rate", r"[0-9]+(?:\.[0-9]+)?%?")
+    credit = re.search(r"(?im)^(?:Document Type:[ \t]*)?CREDIT[ _]NOTE$", text)
     return ExtractedInvoice(
-        supplier_name=field("Supplier Name|Vendor")
-        or (text.strip().splitlines() or [""])[0],
-        invoice_number=field("Invoice(?: No[.]?| Number)?", r"[\w/-]+"),
+        document_type="CREDIT_NOTE" if credit else "INVOICE",
+        original_rate=float(rate.rstrip("%")) / (100 if rate.endswith("%") else 1)
+        if rate
+        else None,
+        buyer_name=field("Buyer(?: Name)?|Customer(?: Name)?") or None,
+        buyer_tin=field("(?:Buyer|Customer) TIN", r"[0-9]+") or None,
+        receipt_global_no=int(
+            field("Receipt Global No[.]?|Global Receipt No[.]?", r"[0-9]+") or 0
+        )
+        or None,
+        supplier_name=field("Supplier Name|Vendor|Supplier"),
+        invoice_number=field(
+            "Invoice(?: No[.]?| Number)?|Credit Note No[.]?", r"[\w/-]+"
+        ),
         invoice_date=field("Date|Invoice Date", r"\d{4}-\d\d-\d\d"),
-        supplier_tin=field("(?:Supplier )?TIN|BP No[.]?|VAT Reg[.]?", r"\d+"),
-        device_id=field("(?:FDMS )?Device ID|Fiscal Device|FDMS ID", r"\d+"),
-        verification_code=field("Verification Code|Fiscal Signature"),
+        supplier_tin=field("(?:Supplier )?TIN|BP No[.]?|VAT Reg[.]?", r"\d+") or None,
+        device_id=field("(?:FDMS )?Device ID|Fiscal Device|FDMS ID", r"\d+") or None,
+        verification_code=field("Verification Code|Fiscal Signature") or None,
         fiscal_day=int(field("Fiscal Day", r"\d+") or 0) or None,
         receipt_counter=int(
             field("Receipt Counter|Receipt No[.]?|Counter", r"\d+") or 0
         )
         or None,
-        currency=field("Currency") or (currency[0] if currency else ""),
-        subtotal=amount("Sub[ -]?total"),
-        vat_amount=amount("VAT(?: Amount)?"),
-        total_amount=amount("(?:Grand )?Total(?: Amount)?"),
-        confidence_score=0.6 if text.strip() else 0,
+        currency=currency,
+        subtotal=subtotal or 0,
+        vat_amount=vat or 0,
+        total_amount=total or 0,
+        # A complete labelled transcription can be screened. Never infer an absent VAT as zero.
+        confidence_score=0.9
+        if items and None not in (subtotal, vat, total)
+        else (0.6 if text else 0),
         line_items=items,
     )
 
@@ -393,9 +444,7 @@ def is_sample(data: bytes) -> bool:
     )
 
 
-def extract_invoice(
-    data: bytes, provider: Literal["Offline", "Gemini", "OpenAI"] = "Offline"
-) -> ExtractedInvoice:
+def extract_invoice(data: bytes, provider: Provider = "Offline") -> ExtractedInvoice:
     try:
         image = render_document(data)
     except InvalidDocument:
@@ -407,25 +456,24 @@ def extract_invoice(
     except (
         ValueError,
         OSError,
-        pymupdf.FileDataError,
         Image.DecompressionBombError,
     ) as exc:
         raise InvalidDocument(str(exc)) from exc
     qr = decode_qr(image)
-    # Never accept a confidence score supplied by an arbitrary uploaded QR.
-    if qr and qr.startswith("FG1:") and is_sample(data):
-        inv = ExtractedInvoice.model_validate_json(qr[4:])
-    elif provider != "Offline" and os.getenv(
-        {"Gemini": "GEMINI_API_KEY", "OpenAI": "OPENAI_API_KEY"}[provider]
-    ):
+    # Crossing provider boundaries requires a separate, explicit selection.
+    providers = ("OpenAI", "Gemini") if provider == "OpenAIThenGemini" else (provider,)
+    for selected in providers:
+        if selected == "Offline" or not os.getenv(selected.upper() + "_API_KEY"):
+            inv = _read_offline(data, image)
+            break
         try:
-            inv = online(image, provider)
-        except VisionError:
-            raise
+            inv = online(image, selected)
+            break
         except Exception as exc:
-            raise _vision_error(provider, exc) from exc
-    else:
-        inv = _read_offline(data, image)
+            if selected == providers[-1]:
+                if isinstance(exc, VisionError):
+                    raise
+                raise _vision_error(selected, exc) from exc
     return inv.model_copy(update={"qr_payload_raw": qr})
 
 
@@ -433,8 +481,8 @@ def _read_offline(data: bytes, image: Image.Image) -> ExtractedInvoice:
     try:
         text = ""
         if data.startswith(b"%PDF"):
-            with pymupdf.open(stream=data, filetype="pdf") as pdf:
-                text = "\n".join(page.get_text() for page in pdf)
+            pdf = PdfReader(io.BytesIO(data))
+            text = "\n".join(page.extract_text() for page in pdf.pages)
         if not text.strip():
             import pytesseract
 

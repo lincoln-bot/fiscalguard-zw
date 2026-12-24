@@ -1,7 +1,7 @@
-# Project Rules: FiscalGuard ZW
+# FiscalGuard ZW
 
-- **Goal:** Build a Zimbabwean supplier invoice & ZIMRA FDMS compliance reconciler.
-- **Tech Stack:** Python 3.11+, Pydantic v2, SQLite (`sqlite3`), `pyzbar`, Streamlit, `pytest`.
-- **VAT & Currency Rules:** Store standard ZIMRA VAT rate (15%) and allowed currencies (`USD`, `ZiG`) as constants in `src/config.py`. Never hardcode tax rates inside functions.
-- **Testing & Sandbox Rules:** Always write unit tests in `tests/` and run `pytest` before finishing any task. Mock all external LLM API calls in `pytest` (the test sandbox has no internet access).
-- **Security:** Never hardcode API keys; always load them via `os.getenv()`.
+- Use Python 3.11+, FastAPI, Pydantic v2, SQLite, pyzbar and the React client.
+- Keep VAT rates, date cutovers and currency settings in src/config.py. Use Decimal for tax arithmetic.
+- Keep local validation and TaRMS claim eligibility separate. Preserve the original evidence and review history.
+- Write tests in tests/ and run pytest before finishing. Mock all external LLM APIs.
+- Never hardcode credentials. Read server secrets from environment variables.

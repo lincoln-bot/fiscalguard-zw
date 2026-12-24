@@ -1,16 +1,9 @@
-# Deploy the FiscalGuard demo
+# Deployment
 
-[Return to the project guide](../README.md)
+Build the API image from the repository root with `docker build -f backend/Dockerfile -t fiscalguard-api .`. The non-root process runs on port 8100 unless `PORT` is set. The image installs Poppler, ZBar and Tesseract. Inject a high-entropy `APP_ADMIN_SECRET` at runtime. Use a secret manager and HTTPS. See [configuration](../.env.example) for optional provider variables.
 
-Use fictional data. Free availability depends on plan eligibility. Vercel Hobby is for personal, non-commercial projects. Check the [Hobby terms](https://vercel.com/docs/plans/hobby) before business use. [Render Free](https://render.com/docs/free) can spin down when idle and its filesystem is ephemeral. SQLite records and originals can disappear on restart, redeploy or spin-down.
+Mount a persistent directory writable by the container's fiscal user at `/app/storage` or set `FISCALGUARD_DB` to a protected persistent SQLite path. Back up the database before rollout. Initial access migrates existing receipts, preserves history and sends non-rejected historical records back to review. Store backups securely. SQLite triggers protect the audit log against ordinary updates and deletes. An administrator with filesystem or schema access can still alter the database.
 
-1. In Render select **New → Web Service** and connect `lincoln-bot/fiscalguard-zw` on `main`. Choose **Docker** and **Free**. Leave Root Directory empty, set Dockerfile Path to `./backend/Dockerfile` and Docker Build Context Directory to `.`. Leave the Docker command empty. The image installs ZBar and Tesseract and runs `uvicorn src.api:app` on Render's `PORT`. Set Health Check Path to `/`. Deploy and copy the public service origin, for example `https://your-api.onrender.com`.
-2. In Vercel select **Add New → Project** and import the same repository. Select **Hobby** if eligible, set Root Directory to `frontend`, framework to **Vite**, Node.js to **24.x**, install command to `npm ci`, build command to `npm run build` and output directory to `dist`. Set the production environment variable `VITE_API_URL` to the Render origin without a trailing slash or `/api`. Deploy.
-3. Check that the Render service root (`/`) returns `{"status":"ok","service":"FiscalGuard ZW API"}`. The API allows requests from any origin, including Vercel previews, with CORS credentials disabled. If the API origin changes, update Vercel and rebuild the frontend.
-4. Load the Vercel URL, allow time for a cold start and run sample 01. Verify approval, then run sample 09 and check Exception Triage. Keep paid provider keys off a public demo. CORS does not prevent direct API usage.
+Build the frontend with Node.js 24 and `npm ci && npm run build` in `frontend/`. Serve `dist/` over HTTPS. Route `/api` to FastAPI or set `VITE_API_URL` to the trusted API origin before building. Never put administrator tokens or provider keys in Vite variables. The browser stores a workspace UUID and holds the token in memory. Clearing site data loses the local workspace reference.
 
-## Storage and access
-
-The default `fiscalguard.db` stores original documents and history unencrypted. The React client keeps a random workspace key in browser local storage. Clearing it loses access while records may remain on disk. Anyone with this key can access the workspace. This is demo isolation only. For private self-hosting set `FISCALGUARD_DB` to a writable persistent path. `FISCALGUARD_WORKSPACE` applies only to the legacy Streamlit app.
-
-Use fictional data on public demos. Before processing sensitive documents, enforce authentication and user permissions upstream, restrict storage access, establish retention, encryption and backups, control provider access and verify local tax settings and export mappings with the responsible accountant. Review PyMuPDF licensing for your deployment.
+Use a private deployment. The shared administrator token does not identify individual reviewers. Add individual authentication, workspace authorization, restricted origins, rate limits, encrypted storage and retention controls for a multi-user deployment. Use fictional data until the [privacy checks](../README.md#privacy-and-deployment) are complete.

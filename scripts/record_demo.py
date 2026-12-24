@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import secrets
 import subprocess as sp
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import time
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-API = "http://127.0.0.1:8000"
+API = "http://127.0.0.1:8100"
 UI = "http://127.0.0.1:4173"
 OUTPUT = ROOT / "assets/fiscalguard_demo.mp4"
 SIZE = dict(width=1920, height=1080)
@@ -63,13 +64,17 @@ def ready(process, url):
     raise TimeoutError(url)
 
 
-def walkthrough(page):
-    page.set_default_timeout(4000)
+def walkthrough(page, token):
+    page.set_default_timeout(10000)
     page.goto(UI)
+    page.get_by_label("Administrator token").fill(token)
+    page.get_by_text("Sign in", exact=True).click()
     page.locator(".arc").first.wait_for()
     page.evaluate("document.fonts.ready")
-    # Keep the built-in illustrative overview while preparing the real sample ledger.
-    headers = {"X-Workspace": page.evaluate("localStorage.fiscalWorkspace")}
+    headers = {
+        "Authorization": "Bearer " + token,
+        "X-Workspace": page.evaluate("localStorage.fiscalWorkspace"),
+    }
     for sample in sorted((ROOT / "data/sample_invoices").glob("0[1-6]-*")):
         result = page.request.post(
             f"{API}/api/audit/sample/{sample.name}", headers=headers
@@ -79,11 +84,11 @@ def walkthrough(page):
 
     # Preserve the native scan animation long enough to read on fast local hardware.
     page.evaluate(
-        """async api => {
+        """async ([api,headers]) => {
       const original = window.fetch;
       // All preview requests in this walkthrough refer to the same receipt.
       const preview = await original(api+'/api/preview/sample/07-USD-vat-error.pdf',
-        {headers:{'X-Workspace':localStorage.fiscalWorkspace}});
+        {headers});
       if (!preview.ok) throw Error('Receipt preview unavailable');
       const image = await preview.blob();
       document.querySelector('main').style.minHeight = '110vh';
@@ -104,7 +109,7 @@ def walkthrough(page):
         pointer.style.transform = 'translate('+e.clientX+'px,'+e.clientY+'px)';
       });
     }""",
-        API,
+        [API, headers],
     )
     x, y = 1520, 395
     page.mouse.move(x, y)
@@ -155,6 +160,8 @@ def walkthrough(page):
     page.evaluate(
         "document.querySelector('dialog').scrollTo({top:3000,behavior:'smooth'})"
     )
+    page.get_by_label("Reviewed by").fill("Demo reviewer")
+    page.get_by_label("Reason", exact=True).fill("Incorrect VAT")
     page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_response("**/resolve") as response:
         move(page.get_by_text("Reject invoice", exact=True), 17.95)
@@ -172,7 +179,7 @@ def walkthrough(page):
     return time.monotonic() - origin
 
 
-def record(tmp):
+def record(tmp, token):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
@@ -185,7 +192,7 @@ def record(tmp):
         )
         video = page.video
         try:
-            elapsed = walkthrough(page)
+            elapsed = walkthrough(page, token)
         finally:
             page.context.close()
             browser.close()
@@ -234,11 +241,12 @@ def main():
         env=dict(os.environ, VITE_API_URL=API),
     )
     with tempfile.TemporaryDirectory() as tmp:
+        token = secrets.token_urlsafe(32)
         servers = []
         try:
             for command, cwd, url in [
                 (
-                    [sys.executable, "-m", "uvicorn", "src.api:app", "--port", "8000"],
+                    [sys.executable, "-m", "uvicorn", "src.api:app", "--port", "8100"],
                     ROOT,
                     API,
                 ),
@@ -264,7 +272,11 @@ def main():
                         command,
                         cwd=cwd,
                         start_new_session=True,
-                        env=dict(os.environ, FISCALGUARD_DB=str(Path(tmp) / "demo.db")),
+                        env=dict(
+                            os.environ,
+                            APP_ADMIN_SECRET=token,
+                            FISCALGUARD_DB=str(Path(tmp) / "demo.db"),
+                        ),
                     )
                 )
                 ready(servers[-1], url)

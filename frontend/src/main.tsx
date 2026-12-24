@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { motion } from "framer-motion";
 import {
   LayoutGrid,
+  LogOut,
   Camera,
   ScanLine,
   Files,
@@ -25,7 +26,7 @@ import {
   compressPhoto,
   json,
   request,
-  illustration,
+  setToken,
   supplier,
   label,
   type Run,
@@ -43,11 +44,11 @@ const pages = [
   "Ledger",
 ];
 const descriptions = [
-  "Monitor invoice compliance and track protected VAT.",
+  "Match receipts to your TaRMS input tax schedule.",
   "Audit one invoice at a time.",
   "Run a Zimbabwean sample through the local audit pipeline.",
   "Compare flagged fields with the original before signing off.",
-  "Export approved invoices. Sample records download separately.",
+  "View local checks for all dates. Export matched claims for the selected VAT period.",
 ];
 function EngineWait() {
   const [slow, setSlow] = useState(false);
@@ -138,13 +139,16 @@ function Scanner({
           <option value="Offline">Offline OCR</option>
           <option>Gemini</option>
           <option>OpenAI</option>
+          <option value="OpenAIThenGemini">OpenAI with Gemini fallback</option>
         </select>
         <p>
           {provider === "Offline"
             ? "Documents stay on this server."
-            : provider === "OpenAI"
-              ? "The configured OpenAI or OpenRouter service may send the image to fallback vision models."
-              : "The invoice image will be sent to Gemini."}
+            : provider === "OpenAIThenGemini"
+              ? "If the configured OpenAI-compatible service fails, the receipt will also be sent to Gemini."
+              : provider === "OpenAI"
+                ? "The configured OpenAI or OpenRouter service may send the image to fallback vision models."
+                : "The invoice image will be sent to Gemini."}
         </p>
       </div>
     </Card>
@@ -159,12 +163,14 @@ function Detail({
   row: Run;
   rescan: () => void;
   d: Dashboard;
-  resolve: (edited: Invoice | null) => void;
+  resolve: (edited: Invoice | null, edited_by: string, reason: string) => void;
 }) {
   const [inv, set] = useState(row.extracted);
+  const [reviewer, setReviewer] = useState(""),
+    [reason, setReason] = useState("");
   const edit = row.state === "FLAGGED" && row.id > 0;
   const fields = Object.keys(inv).filter(
-    (k) => !["line_items", "qr_payload_raw"].includes(k),
+    (k) => !["line_items", "qr_payload_raw", "confidence_score"].includes(k),
   );
   return (
     <div className="detail">
@@ -183,17 +189,13 @@ function Detail({
         </section>
       )}
       <div>
-        {row.id > 0 ? (
-          <Preview path={String(row.id)} />
-        ) : (
-          <p>Illustrative demo record</p>
-        )}
+        <Preview path={String(row.id)} />
         <Copilot run={row} d={d} />
       </div>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          resolve(inv);
+          resolve(inv, reviewer, reason);
         }}
       >
         <h2>
@@ -220,15 +222,21 @@ function Detail({
         ))}
         {edit && (
           <p className="my-3">
-            Verify every field against the source. Set confidence to 1 only
-            after full verification.
+            Verify each field against the original. Confidence (
+            {(inv.confidence_score * 100).toFixed(1)}%) and QR evidence are
+            read-only.
           </p>
         )}
         <div className="fields">
           {fields.map((k) => {
             const numeric =
               typeof row.extracted[k] === "number" ||
-              ["fiscal_day", "receipt_counter"].includes(k);
+              [
+                "fiscal_day",
+                "receipt_counter",
+                "receipt_global_no",
+                "original_rate",
+              ].includes(k);
             return (
               <label key={k}>
                 {k.replaceAll("_", " ")}
@@ -275,7 +283,7 @@ function Detail({
                       value={v}
                       onChange={(e) => update(e.target.value)}
                     >
-                      {["standard", "zero", "exempt"].map((t) => (
+                      {["standard", "zero_rated", "exempt"].map((t) => (
                         <option key={t}>{t}</option>
                       ))}
                     </select>
@@ -333,11 +341,32 @@ function Detail({
           {inv.qr_payload_raw || "No QR decoded"}
         </details>
         {edit && (
+          <div className="fields">
+            <label>
+              Reviewed by
+              <input
+                required
+                value={reviewer}
+                onChange={(e) => setReviewer(e.target.value)}
+              />
+            </label>
+            <label>
+              Reason
+              <input
+                required
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
+        {edit && (
           <div className="flex justify-between mt-5">
             <button
               type="button"
               onClick={() => {
-                if (confirm("Reject this invoice?")) resolve(null);
+                if (confirm("Reject this invoice?"))
+                  resolve(null, reviewer, reason);
               }}
             >
               Reject invoice
@@ -349,9 +378,49 @@ function Detail({
     </div>
   );
 }
+function Login() {
+  const [signedIn, enter] = useState(false),
+    [error, fail] = useState("");
+  if (signedIn) return <App />;
+  return (
+    <main className="shell login">
+      <Card className="p-8">
+        <ShieldCheck size={36} />
+        <h1>FiscalGuard ZW</h1>
+        <form
+          className="grid gap-4 mt-6"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setToken(String(new FormData(e.currentTarget).get("secret")));
+            try {
+              await request("dashboard");
+              enter(true);
+            } catch (e) {
+              setToken("");
+              fail(String(e));
+            }
+          }}
+        >
+          <label className="grid gap-2">
+            Administrator token
+            <input
+              className="border rounded-lg p-3"
+              type="password"
+              name="secret"
+              required
+              autoComplete="current-password"
+            />
+          </label>
+          {error && <p role="alert">{error}</p>}
+          <button className="primary">Sign in</button>
+        </form>
+      </Card>
+    </main>
+  );
+}
 function App() {
   const [page, go] = useState(0),
-    [days, period] = useState(30),
+    [month, period] = useState(""),
     [data, set] = useState<Dashboard>(),
     [rows, list] = useState<Run[]>([]),
     [error, fail] = useState(""),
@@ -362,8 +431,7 @@ function App() {
     [version, bump] = useState(0);
   const lastUpload = useRef<{ path: string; body?: FormData } | null>(null);
   const modal = useRef<HTMLDialogElement>(null);
-  const demo = data?.total === 0 && !data.recent.length;
-  const d = data && demo && page === 0 ? illustration(data) : data;
+  const d = data;
   const visible = !!(active || help || scan);
   useEffect(() => {
     if (visible) modal.current?.showModal();
@@ -374,7 +442,7 @@ function App() {
     fail("");
     list([]);
     Promise.all([
-      json("dashboard?days=" + days),
+      json("dashboard" + (month ? "?period=" + month : "")),
       page >= 3 ? json(page === 3 ? "exceptions" : "ledger") : [],
     ])
       .then(([a, b]) => {
@@ -389,12 +457,23 @@ function App() {
     return () => {
       valid = false;
     };
-  }, [days, page, version]);
+  }, [month, page, version]);
   function refresh() {
     bump((v) => v + 1);
   }
   async function audit(input: string | File, provider = "Offline") {
     fail("");
+    if (
+      provider !== "Offline" &&
+      !confirm(
+        "I consent to sending this receipt to the configured " +
+          (provider === "OpenAIThenGemini"
+            ? "OpenAI-compatible and Gemini"
+            : provider) +
+          " service and its fallback models for extraction.",
+      )
+    )
+      return;
     setScan({ path: "" });
     try {
       if (typeof input === "string") {
@@ -402,7 +481,13 @@ function App() {
       } else {
         const body = new FormData();
         body.append("file", await compressPhoto(input));
-        await runAudit({ path: "upload?provider=" + provider, body });
+        await runAudit({
+          path:
+            "upload?provider=" +
+            encodeURIComponent(provider) +
+            (provider === "Offline" ? "" : "&consent=true"),
+          body,
+        });
       }
     } catch (e) {
       fail(String(e));
@@ -431,11 +516,27 @@ function App() {
       setScan(undefined);
     }
   }
-  async function resolve(edited: Invoice | null) {
+  async function resolve(
+    edited: Invoice | null,
+    edited_by: string,
+    reason: string,
+  ) {
+    const fields =
+      edited &&
+      Object.fromEntries(
+        Object.entries(edited).filter(
+          ([key]) => !["confidence_score", "qr_payload_raw"].includes(key),
+        ),
+      );
     try {
       const r = await json(
         "exceptions/" + active!.id + "/resolve",
-        JSON.stringify({ revision: active!.revision, edited }),
+        JSON.stringify({
+          revision: active!.revision,
+          edited: fields,
+          edited_by,
+          reason,
+        }),
       );
       open(r);
       refresh();
@@ -443,14 +544,36 @@ function App() {
       fail(String(e));
     }
   }
-  async function download(samples = false) {
+  async function importSchedule(file: File) {
+    if (!confirm("Replace the schedule for " + d!.period + " with this file?"))
+      return;
+    const body = new FormData();
+    body.append("file", file);
+    try {
+      await json("tarms/import?period=" + d!.period, body);
+      refresh();
+    } catch (e) {
+      fail(String(e));
+    }
+  }
+  async function download(samples = false, tarms = false) {
     try {
       const url = URL.createObjectURL(
-          await (await request("ledger/export?samples=" + samples)).blob(),
+          await (
+            await request(
+              (tarms
+                ? "tarms/export?"
+                : "ledger/export?samples=" + samples + "&") +
+                "period=" +
+                d!.period,
+            )
+          ).blob(),
         ),
         a = document.createElement("a");
       a.href = url;
-      a.download = samples ? "samples.csv" : "fiscalguard.csv";
+      a.download = samples
+        ? "samples.csv"
+        : (tarms ? "tarms-" : "claims-") + d!.period + ".csv";
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
@@ -496,12 +619,14 @@ function App() {
           <div className="tools">
             <button aria-label="Review notifications" onClick={() => go(3)}>
               <Bell size={19} />
-              {!!data?.counts.Flagged && <i />}
+              {!!data?.counts["Needs review"] && <i />}
             </button>
             <button aria-label="Help" onClick={() => show(true)}>
               <CircleHelp size={19} />
             </button>
-            <span>FG</span>
+            <button aria-label="Sign out" onClick={() => location.reload()}>
+              <LogOut size={18} />
+            </button>
           </div>
         </div>
       </header>
@@ -510,11 +635,6 @@ function App() {
           <div>
             <div className="flex items-center gap-3">
               <h1>{page ? pages[page] : "Audit overview"}</h1>
-              {demo && !page && (
-                <small title="Illustration until your first audit">
-                  Demo data
-                </small>
-              )}
             </div>
             <p>{descriptions[page]}</p>
           </div>
@@ -545,14 +665,89 @@ function App() {
         {!visible && alert}
         {d ? (
           <>
+            {(page === 0 || page === 4) && (
+              <div className="flex gap-4 items-center flex-wrap mb-6">
+                <label>
+                  VAT period{" "}
+                  <input
+                    className="border rounded-lg p-2 bg-white"
+                    type="month"
+                    value={d.period}
+                    onChange={(e) => {
+                      if (e.target.value && e.target.value !== d.period) {
+                        set(undefined);
+                        period(e.target.value);
+                      }
+                    }}
+                  />
+                </label>
+                <label className="cursor-pointer font-semibold border rounded-full bg-white px-5 py-3 focus-within:ring">
+                  Import TaRMS schedule
+                  <input
+                    className="sr-only"
+                    type="file"
+                    accept=".xlsx,.csv"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file) importSchedule(file);
+                    }}
+                  />
+                </label>
+                <button
+                  className="primary"
+                  onClick={() => download(false, true)}
+                >
+                  Export TaRMS CSV
+                </button>
+              </div>
+            )}
+            {page === 0 && <Overview d={d} open={open} all={() => go(4)} />}
             {page === 0 && (
-              <Overview
-                d={d}
-                days={days}
-                change={period}
-                open={open}
-                all={() => go(4)}
-              />
+              <Card className="runs schedule mt-6">
+                <h2>TaRMS reconciliation · {d.period}</h2>
+                <div className="overflow-auto">
+                  <table>
+                    <thead>
+                      <tr>
+                        {[
+                          "Supplier TIN",
+                          "Invoice / counter",
+                          "Receipt VAT",
+                          "TaRMS VAT",
+                          "Status",
+                          "Problem",
+                          "Next action",
+                        ].map((s) => (
+                          <th key={s}>{s}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {d.items.map((r, i) => (
+                        <tr key={i}>
+                          {[
+                            r.supplier_tin,
+                            r.invoice_number || r.receipt_counter,
+                            r.vat_amount && r.currency + " " + r.vat_amount,
+                            r.tarms_vat,
+                            r.category,
+                            r.problem,
+                            r.next_action,
+                          ].map((v, j) => (
+                            <td key={j}>{v || "—"}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {!d.items.length && (
+                  <p className="py-6">
+                    No receipts or schedule entries for this period.
+                  </p>
+                )}
+              </Card>
             )}
             {page === 1 && <Scanner scan={audit} />}
             {page === 2 && (
@@ -603,13 +798,13 @@ function App() {
             <h2>Using FiscalGuard ZW</h2>
             <p className="my-4">
               Start with Sample Invoices or upload one receipt in Live Scanner.
-              The demo overview clears after your first audit. Select a row to
-              inspect it and ask Tax Copilot about the result.
+              Select a row to inspect it and ask Tax Copilot about the result.
             </p>
             <p>
-              Review flagged invoices in Exception Triage. Only approved records
-              enter the CSV. Checks are local and do not confirm registration
-              with ZIMRA. This browser holds your workspace key.
+              Review flagged invoices in Exception Triage. Only matched, locally
+              valid receipts enter the claims CSV. Checks are local and do not
+              confirm registration with ZIMRA. This browser holds your workspace
+              key.
             </p>
           </div>
         )}
@@ -632,7 +827,7 @@ function App() {
             {[
               "Decoding QR",
               "Extracting Line Items",
-              "Auditing " + data!.rate * 100 + "% ZIMRA VAT",
+              "Checking VAT for the invoice date",
             ].map((s, i) => (
               <p key={s} style={{ opacity: i > step ? 0.4 : 1 }}>
                 {i < step ? (
@@ -681,6 +876,6 @@ class WorkspaceBoundary extends Component<{ children: ReactNode }> {
 }
 createRoot(document.getElementById("root")!).render(
   <WorkspaceBoundary>
-    <App />
+    <Login />
   </WorkspaceBoundary>,
 );
