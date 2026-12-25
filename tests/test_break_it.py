@@ -270,10 +270,10 @@ def test_multiline_text_and_pdf_no_qr():
     pdf.save()
     with (
         patch("src.extractor.decode_qr", return_value=None),
-        patch("src.extractor._ocr") as ocr,
+        patch("src.extractor._ocr", return_value=("", 0.6)) as ocr,
     ):
         parsed = extract_invoice(buf.getvalue())
-        ocr.assert_not_called()
+        ocr.assert_called_once()
     assert parsed == offline("\r\n".join(lines)) == invoice(confidence_score=0.6)
     assert not offline("Buyer Name:\nBuyer TIN: 0123456789").buyer_name
 
@@ -390,11 +390,12 @@ def test_invalid_edits_are_atomic(tmp_path, field, value):
         assert not db.execute("SELECT * FROM audit_log").fetchall()
 
 
-def test_review_logs_each_field_and_preserves_qr(tmp_path, monkeypatch):
+def test_review_logs_each_field_and_preserves_qr(tmp_path, monkeypatch, auth):
     path = tmp_path / "ledger.db"
     monkeypatch.setenv("FISCALGUARD_DB", str(path))
     workspace = "a" * 36
     ledger = Ledger(path, workspace)
+    ledger.configure_buyer("0123456789")
     original = invoice(buyer_name=None, buyer_tin="123", qr_payload_raw=QR)
     with patch("src.ingest.extract_invoice", return_value=original):
         key, _ = ledger.audit("invoice", b"scan")
@@ -407,7 +408,9 @@ def test_review_logs_each_field_and_preserves_qr(tmp_path, monkeypatch):
         "edited_by": "reviewer-7",
         "reason": "Verified original",
     }
-    with TestClient(app, headers={"X-Workspace": workspace}) as client:
+    with TestClient(
+        app, headers={"Authorization": auth, "X-Workspace": workspace}
+    ) as client:
         url = f"/api/exceptions/{key}/resolve"
         response = client.post(url, json=body)
         assert response.json()["state"] == "MANUALLY_APPROVED"
@@ -510,3 +513,13 @@ def test_logged_rejection_and_partial_review(tmp_path):
             ("buyer_name", "unspecified", "Manual review", "Synthetic Buyer"),
             ("state", "clerk", "No device", "REJECTED"),
         ]
+
+
+@pytest.mark.parametrize("payload", [QR.replace("01012026", "02012026"), QR[:-1] + "1"])
+def test_qr_contradictions(payload):
+    assert validate_invoice(invoice(qr_payload_raw=payload)).status == "FLAGGED"
+
+
+def test_distinct_vat_registration():
+    inv = offline("VAT Reg: 987654321\nTIN: 2000123456")
+    assert inv.supplier_vat_number == "987654321" and inv.supplier_tin == "2000123456"

@@ -33,6 +33,8 @@ export type QueueItem = {
   invoice_id: number | null;
   supplier_name: string;
   supplier_tin: string | null;
+  supplier_vat_number?: string | null;
+  claim_amount?: string | null;
   invoice_number: string;
   invoice_date: string;
   receipt_counter: string | number | null;
@@ -57,11 +59,16 @@ export type Dashboard = {
   at_risk: Money;
   items: QueueItem[];
 };
+let adminKey = "";
+export function setKey(value: string) {
+  adminKey = value;
+}
 async function send<T>(
   path: string,
   body: FormData | string | undefined,
   read: (response: Response) => Promise<T>,
 ): Promise<T> {
+  const key = adminKey;
   const workspace = (localStorage.fiscalWorkspace ||= crypto.randomUUID());
   // Never replay a review, schedule replacement or AI upload automatically.
   const attempts = body === undefined ? 2 : 1;
@@ -78,6 +85,7 @@ async function send<T>(
           method: body === undefined ? "GET" : "POST",
           headers: {
             "X-Workspace": workspace,
+            Authorization: "Bearer " + key,
             ...(typeof body === "string"
               ? { "Content-Type": "application/json" }
               : {}),
@@ -86,6 +94,12 @@ async function send<T>(
           signal: controller.signal,
         },
       );
+      if (
+        response.status === 401 &&
+        response.headers.has("WWW-Authenticate") &&
+        key === adminKey
+      )
+        window.dispatchEvent(new Event("lock"));
       if (!response.ok) {
         const detail = (await response.json().catch(() => null))?.detail;
         throw Error(

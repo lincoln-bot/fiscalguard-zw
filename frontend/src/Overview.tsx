@@ -63,9 +63,9 @@ export function Overview(props: OverviewProps) {
           VAT
         </div>
         <h1>
-          Fiscal compliance,
+          Fiscal receipts,
           <br />
-          verified to the cent<span>.</span>
+          checked locally<span>.</span>
         </h1>
         <p>
           Automate ZIMRA FDMS receipt checks and reconcile VAT against your

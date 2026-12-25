@@ -4,7 +4,7 @@
 
 Send a private UUID v4 in `X-Workspace` and reuse it across requests. The browser stores this value locally. Health, upload preview and sample preview work without a workspace ID.
 
-When the server sets `APP_ADMIN_SECRET`, send `Authorization: Bearer <secret>` on every `/api` request, including previews. The health check remains public. Without a configured secret, anyone who knows the workspace ID can access that workspace. Keep the secret on a trusted server and out of frontend builds.
+Set `APP_ADMIN_SECRET` on the server and send `Authorization: Bearer <secret>` on every `/api` request, including previews. The health check remains public. The API refuses access if the secret is missing or misconfigured. Keep the secret on a trusted server and out of frontend builds.
 
 ## Run an audit without a provider key
 
@@ -13,17 +13,23 @@ With the [local stack running](../README.md#local-quickstart), use a fresh works
 ```bash
 api=http://127.0.0.1:8100
 workspace=$(python -c 'import uuid; print(uuid.uuid4())')
-curl -fsS -X POST -H "X-Workspace: $workspace" "$api/api/audit/sample/09-USD-missing-device.pdf"
-curl -fsS -H "X-Workspace: $workspace" "$api/api/exceptions"
+auth="Authorization: Bearer $APP_ADMIN_SECRET" # Set in your shell first
+curl -fsS -H "$auth" -H "X-Workspace: $workspace" -H "Content-Type: application/json" -d '{"tin":"2000123456"}' "$api/api/buyer"
+curl -fsS -H "$auth" -X POST -H "X-Workspace: $workspace" "$api/api/audit/sample/09-USD-missing-device.pdf"
+curl -fsS -H "$auth" -H "X-Workspace: $workspace" "$api/api/exceptions"
 ```
 
-The first response includes `state`, `extracted`, `validation`, `audit_summary`, `revision` and `duplicate`. The second returns the flagged invoice. Repeating the POST returns the same ID with `duplicate=true`.
+After setup, the audit response includes `state`, `extracted`, `validation`, `audit_summary`, `revision` and `duplicate`. The exceptions endpoint returns the flagged invoice. Repeating the POST returns the same ID with `duplicate=true`.
 
 ## Routes
 
 | Method | Path | Contract |
 | --- | --- | --- |
 | GET | `/` | Health check |
+| GET | `/api/session` | Validate the secret and check workspace setup |
+| POST | `/api/buyer` | Set the buyer TIN once with `{"tin":"2000123456"}` for a demo workspace |
+| GET | `/api/tarms/claims?period=2025-10` | Excel draft using the imported template. Requires Input Tax Claimed and Claimable |
+| POST | `/api/records/{source}` | Compare bank or purchase records and return a CSV |
 | POST | `/api/audit/upload` | Multipart `file`. Query `provider` accepts `Offline` (default), `Gemini` or `OpenAI` |
 | POST | `/api/audit/sample/{sample_name}` | Bundled filename with extension, processed locally |
 | POST | `/api/preview` | Multipart `file` to JPEG without saving |
@@ -54,7 +60,7 @@ A successful import replaces just that workspace's schedule for the month. Inval
 `GET /api/dashboard?period=2025-10` returns `schedule_imported`, reconciled `items` and separate USD and ZiG totals for the full invoice month. Undated exceptions use their Harare intake month. The `days` parameter does not shorten a selected month.
 
 - `ready_to_claim` includes receipts that passed checks with a unique match and a VAT difference of at most 0.05.
-- `at_risk` (also `risk`) includes receipts that passed checks but have missing, ambiguous or differing matches.
+- `at_risk` (also `risk`) includes VAT awaiting review as well as missing, ambiguous or differing matches.
 - `needs_review` includes receipts awaiting local review. Rejected receipts and schedule-only entries contribute nothing to these totals.
 
 Saved demo receipts participate in reconciliation. Use a separate workspace for demos.
@@ -62,10 +68,19 @@ Saved demo receipts participate in reconciliation. Use a separate workspace for 
 ## Failure and retry behavior
 
 - Both audit routes accept `?force=true` to reprocess identical bytes. A successful re-scan keeps the ID and history and increments the revision. A failed extraction leaves the prior record intact.
-- A review preserves the original QR payload and extraction confidence. Revalidation yields `MANUALLY_APPROVED` or `FLAGGED`. Rejection yields `REJECTED`. On a stale revision (`409`), reload the record before retrying.
-- Upload one unlocked PDF or single PNG/JPEG per request. The API rejects uploads over 12 MiB (`413`) and unsupported signatures (`415`). Rendering limits are 16 megapixels after image decoder reduction and 24 megapixels for the combined PDF canvas at 200 DPI.
+- Use `confirmed: true` only after checking every field and line against the source to clear a low confidence warning. A review preserves the original QR payload and extraction confidence. Revalidation yields `MANUALLY_APPROVED` or `FLAGGED`. Rejection yields `REJECTED`. On a stale revision (`409`), reload the record before retrying.
+- Upload one unlocked PDF or single PNG/JPEG/HEIC per request. The API rejects uploads over 12 MiB (`413`) and unsupported signatures (`415`). Rendering limits are 16 megapixels after image decoder reduction and 24 megapixels for the combined PDF canvas at 200 DPI.
 - An unconfigured remote provider returns `503`. If model attempts fail, the API surfaces the provider error or `502`. Choose `Offline` explicitly to retry with local extraction.
 
 ## Reporting
 
 The Accountant Work Queue uses the monthly dashboard. Schedule exports include all reconciled rows for that period, regardless of the active table filters. The legacy dashboard without a period groups receipts by audit day in Harare and uses `Passed checks` for successful local checks. Preserve identifiers as text when importing exports into accounting software.
+
+## Record comparisons
+
+Post a multipart `file` to `/api/records/bank?period=2025-10` or `/api/records/purchases?period=2025-10`. Use UTF-8 CSV or a single-sheet XLSX with Date, Invoice Number, Currency and Amount. Bank payments are negative and purchase totals positive. Reverse the signs for credits. References must uniquely identify a receipt in the period. Split payments and reused references require manual review. The file is used for the report only.
+
+```csv
+Date,Invoice Number,Currency,Amount
+2025-10-01,ZW-2101,USD,-47.15
+```

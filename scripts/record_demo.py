@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import secrets
 import shutil
 import signal
 import subprocess as sp
@@ -15,6 +16,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+DEMO_KEY = secrets.token_urlsafe(32)
 API = "http://127.0.0.1:8000"
 UI = "http://127.0.0.1:4173"
 OUTPUT = ROOT / "assets/fiscalguard_demo.mp4"
@@ -81,6 +83,7 @@ def seed(db, workspace):
     from src.schemas import ExtractedInvoice
 
     ledger = Ledger(db, workspace)
+    ledger.configure_buyer("2000123456")
     today = datetime.now(HARARE).date()
     book = Workbook()
     sheet = book.active
@@ -168,7 +171,7 @@ def seed(db, workspace):
 def walkthrough(page, fixtures):
     workspace, sample, schedule = fixtures
     page.set_default_timeout(5000)
-    headers = {"X-Workspace": workspace}
+    headers = {"X-Workspace": workspace, "Authorization": "Bearer " + DEMO_KEY}
     result = page.request.post(
         API + "/api/tarms/import",
         headers=headers,
@@ -190,7 +193,9 @@ def walkthrough(page, fixtures):
         raise RuntimeError(report)
     print(report, flush=True)
     page.add_init_script(f"localStorage.fiscalWorkspace = '{workspace}'")
-    page.goto(UI)
+    page.goto(UI + "#overview")
+    page.locator("#credential").fill(DEMO_KEY)
+    page.get_by_text("Unlock workspace").click()
     page.locator(".network").wait_for()
     page.evaluate("document.fonts.ready")
     page.evaluate(
@@ -385,7 +390,11 @@ def run_demo(frontend, tmp):
                     command,
                     cwd=cwd,
                     start_new_session=True,
-                    env=dict(os.environ, FISCALGUARD_DB=str(Path(tmp) / "demo.db")),
+                    env=dict(
+                        os.environ,
+                        APP_ADMIN_SECRET=DEMO_KEY,
+                        FISCALGUARD_DB=str(Path(tmp) / "demo.db"),
+                    ),
                 )
             )
             ready(servers[-1], url)

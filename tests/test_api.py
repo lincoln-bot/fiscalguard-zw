@@ -13,9 +13,12 @@ TRUTH = json.loads((DATA / "ground_truth.json").read_text())
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(auth, tmp_path, monkeypatch):
     monkeypatch.setenv("FISCALGUARD_DB", str(tmp_path / "api.db"))
-    with TestClient(app, headers={"X-Workspace": str(uuid.uuid4())}) as c:
+    with TestClient(
+        app, headers={"Authorization": auth, "X-Workspace": str(uuid.uuid4())}
+    ) as c:
+        assert c.post("/api/buyer", json={"tin": "2000123456"}).is_success
         yield c
 
 
@@ -99,6 +102,9 @@ def test_reject_and_isolate(client):
     r = run(client, "09-USD-missing-device.pdf")
     path = f"/api/exceptions/{r['id']}/resolve"
     other = {"X-Workspace": str(uuid.uuid4())}
+    assert client.post(
+        "/api/buyer", headers=other, json={"tin": "2000123456"}
+    ).is_success
     assert client.get("/api/ledger", headers=other).json() == []
     assert client.get(f"/api/preview/{r['id']}", headers=other).status_code == 404
     body = {"revision": 0, "edited": None}
@@ -434,6 +440,23 @@ def test_audit_log_is_read_only_and_scoped_to_workspace_and_receipt_period(clien
     assert change["reason"] == "Checked original"
     assert change["field_name"] == "supplier_name"
     assert (change["old_value"], change["new_value"]) == (original, "Corrected name")
-    assert client.get(url, headers={"X-Workspace": str(uuid.uuid4())}).json() == []
+    assert (
+        client.get(url, headers={"X-Workspace": str(uuid.uuid4())}).status_code == 409
+    )
     assert client.get("/api/audit-log?period=2022-01").json() == []
     assert client.post(url).status_code == 405
+
+
+def test_heic_phone_upload(client):
+    from unittest.mock import patch
+
+    from PIL import Image
+    from pillow_heif import from_pillow
+
+    image = io.BytesIO()
+    from_pillow(Image.new("RGB", (128, 128), "white")).save(image)
+    files = {"file": ("phone.heic", image.getvalue(), "image/heic")}
+    with patch("src.extractor._ocr", return_value=("", 0)):
+        response = client.post("/api/audit/upload", files=files)
+    assert response.status_code == 200
+    assert response.json()["state"] == "FLAGGED"

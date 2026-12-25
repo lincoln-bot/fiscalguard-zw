@@ -28,7 +28,7 @@ def evaluate() -> dict[str, int]:
             scores["qr"] += bool(inv.qr_payload_raw)
             # Confidence is measured by OCR, not printed on the invoice.
             fields = inv.model_dump(exclude={"qr_payload_raw", "confidence_score"})
-            matches = all(v == expected["invoice"][k] for k, v in fields.items())
+            matches = all(v == expected["invoice"].get(k) for k, v in fields.items())
             if "blurry" in row["filename"]:
                 assert inv.invoice_number == expected["invoice"]["invoice_number"]
                 assert not inv.line_items

@@ -22,10 +22,12 @@ HEADER = "supplier_tin,invoice_number,vat_amount\n"
 
 
 @pytest.fixture
-def client(monkeypatch, tmp_path):
-    monkeypatch.delenv("APP_ADMIN_SECRET", raising=False)
+def client(auth, monkeypatch, tmp_path):
     monkeypatch.setenv("FISCALGUARD_DB", str(tmp_path / "test.db"))
-    with TestClient(app, headers={"X-Workspace": str(uuid.uuid4())}) as client:
+    with TestClient(
+        app, headers={"Authorization": auth, "X-Workspace": str(uuid.uuid4())}
+    ) as client:
+        assert client.post("/api/buyer", json={"tin": "2000123456"}).is_success
         yield client
 
 
@@ -86,7 +88,7 @@ def test_excel_reconciliation_and_period_totals(client, tmp_path):
     assert client.get(DASH + "&days=1").json() == report
     assert report["total"] == 5
     assert report["ready_to_claim"] == {"USD": 6.15, "ZiG": 15}
-    assert report["at_risk"] == report["risk"] == {"USD": 31.35, "ZiG": 204}
+    assert report["at_risk"] == report["risk"] == {"USD": 46.9, "ZiG": 204}
     assert report["needs_review"] == {"USD": 15.55, "ZiG": 0}
     assert len(report["trend"]) == 31
     assert report["trend"][0]["USD"] == 6.15
@@ -112,8 +114,7 @@ def test_excel_reconciliation_and_period_totals(client, tmp_path):
     )
     assert client.get("/api/dashboard?period=2025-11").json()["risk"]["ZiG"] == 127.5
     assert (
-        client.get(DASH, headers={"X-Workspace": str(uuid.uuid4())}).json()["items"]
-        == []
+        client.get(DASH, headers={"X-Workspace": str(uuid.uuid4())}).status_code == 409
     )
 
 
@@ -206,7 +207,7 @@ def test_invalid_upload_preserves_prior_schedule(client):
     assert client.get(EXPORT + "&format=pdf").status_code == 422
 
 
-def test_optional_auth_and_workspace_validation(client, monkeypatch):
+def test_required_auth_and_workspace_validation(client, monkeypatch):
     assert client.get(DASH, headers={"X-Workspace": "-" * 36}).status_code == 422
     secret = str(uuid.uuid4())
     monkeypatch.setenv("APP_ADMIN_SECRET", secret)
@@ -240,6 +241,9 @@ def test_period_replacement_isolated_and_currency_checked(client):
     assert mismatch.json()["items"][0]["problem"] == "Currency differs"
     files = csv_file(HEADER + "2000000001,ZW-2101,6.15")
     other = {"X-Workspace": str(uuid.uuid4())}
+    assert client.post(
+        "/api/buyer", headers=other, json={"tin": "2000123456"}
+    ).is_success
     assert client.post(IMPORT, headers=other, files=files).status_code == 200
     assert (
         client.post("/api/tarms/import?period=2025-11", files=files).status_code == 200
@@ -273,7 +277,7 @@ def test_flagged_receipt_details_and_review_safeguards(client):
     detail = f"/api/ledger/{row['id']}"
     assert (
         client.get(detail, headers={"X-Workspace": str(uuid.uuid4())}).status_code
-        == 404
+        == 409
     )
     url = f"/api/exceptions/{row['id']}/resolve"
     edited = {**row["extracted"], "buyer_tin": "2000123456", "confidence_score": 1}
@@ -292,3 +296,123 @@ def test_flagged_receipt_details_and_review_safeguards(client):
     assert result["extracted"]["confidence_score"] == 0.52
     assert result["state"] == "FLAGGED"
     assert client.get(DASH).json()["items"][0]["problem"] == "Low extraction confidence"
+
+
+def test_login_and_first_workspace(client, monkeypatch):
+    client.headers["X-Workspace"] = str(uuid.uuid4())
+    assert client.get("/api/session").json() == {"configured": False}
+    assert client.get(DASH).status_code == 409
+    assert client.post("/api/buyer", json={"tin": "0000000000"}).status_code == 409
+    assert client.post("/api/buyer", json={"tin": "2000123456"}).is_success
+    assert client.post("/api/buyer", json={"tin": "2000123457"}).status_code == 409
+    assert client.get("/api/session").json()["configured"]
+    assert scan(client, 1)["state"] == "APPROVED"
+    monkeypatch.delenv("APP_ADMIN_SECRET")
+    assert client.get("/api/session").status_code == 503
+    assert client.post(IMPORT, files=csv_file(HEADER)).status_code == 503
+
+
+@pytest.mark.parametrize("kind", ["TAX_INVOICE", "RECEIPT", "CREDIT_NOTE"])
+def test_wrong_buyer(client, kind):
+    row = scan(client, 1, buyer_tin="1234567890", document_type=kind)
+    assert row["state"] == "FLAGGED"
+    assert (
+        "Buyer TIN does not match this workspace."
+        in row["validation"]["failure_reasons"]
+    )
+
+
+def test_review_confirmation(client):
+    row = scan(client, 1, confidence_score=0.4)
+    body = {
+        "edited": row["extracted"],
+        "confirmed": True,
+        "edited_by": "Reviewer",
+        "reason": "Checked original",
+        "revision": 0,
+    }
+    result = client.post(f"/api/exceptions/{row['id']}/resolve", json=body).json()
+    assert result["state"] == "MANUALLY_APPROVED"
+    assert result["extracted"]["confidence_score"] == 0.4
+    assert (
+        client.get("/api/audit-log?period=2025-10").json()[0]["field_name"]
+        == "source_checked"
+    )
+    row = scan(client, 7, confidence_score=0.4)
+    body["edited"] = row["extracted"]
+    assert (
+        client.post(f"/api/exceptions/{row['id']}/resolve", json=body).json()["state"]
+        == "FLAGGED"
+    )
+
+
+def test_credit_totals_and_claim_draft(client):
+    one = scan(client, 1)["extracted"]
+    scan(
+        client,
+        3,
+        **{
+            **one,
+            "document_type": "CREDIT_NOTE",
+            "invoice_number": "CR1",
+            "fiscal_day": one["fiscal_day"] + 1,
+        },
+    )
+    assert client.get("/api/dashboard").json()["protected"]["USD"] == 0
+    headers = [
+        "Other",
+        "Supplier TIN",
+        "Invoice Number",
+        "VAT",
+        "Input Tax Claimed",
+        "Claimable",
+    ]
+    response = client.post(
+        IMPORT,
+        files=workbook(
+            headers,
+            ["defer", "2000000001", "unknown", 1],
+            ["A", "2000000001", "ZW-2101", 6.15],
+            ["B", "2000000001", "CR1", 6.15],
+        ),
+    )
+    assert response.json()["counts"]["Ready to claim"] == 2
+    assert response.json()["ready_to_claim"]["USD"] == 0
+    assert response.json()["trend"][0]["USD"] == 0
+    url = "/api/tarms/claims?period=2025-10"
+    draft = client.get(url)
+    assert draft.is_success, draft.text
+    assert list(load_workbook(io.BytesIO(draft.content)).active.values) == [
+        tuple(headers),
+        ("A", "2000000001", "ZW-2101", 6.15, 6.15, "Yes"),
+        ("B", "2000000001", "CR1", 6.15, -6.15, "Yes"),
+    ]
+    response = client.post(
+        IMPORT,
+        files=workbook(
+            headers,
+            ["A", "2000000001", "ZW-2101", 6.15, 2, "Yes"],
+            ["B", "2000000001", "CR1", 6.15, None, "No"],
+        ),
+    )
+    assert response.json()["ready_to_claim"]["USD"] == 2
+    assert list(load_workbook(io.BytesIO(client.get(url).content)).active.values) == [
+        tuple(headers),
+        ("A", "2000000001", "ZW-2101", 6.15, 2, "Yes"),
+    ]
+    client.post(IMPORT, files=csv_file(HEADER + "2000000001,ZW-2101,6.15"))
+    assert client.get(url).status_code == 422
+
+
+@pytest.mark.parametrize("source,amount", [("bank", "-47.15"), ("purchases", "47.15")])
+def test_compare_records(client, source, amount):
+    scan(client, 1)
+    result = client.post(
+        f"/api/records/{source}?period=2025-10",
+        files=csv_file(
+            f"Date,Invoice Number,Amount,Currency\n2025-10-01,ZW-2101,{amount},USD\n2025-10-02,=A1,20,ZiG"
+        ),
+    )
+    assert result.is_success
+    assert "Matched" in result.text and "'=A1" in result.text
+    assert not client.get(DASH).json()["schedule_imported"]

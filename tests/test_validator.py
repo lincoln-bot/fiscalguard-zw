@@ -111,12 +111,12 @@ def test_duplicates_and_approval(tmp_path):
     with pytest.raises(ValueError):
         db.review(id, 0, None)
     inv.device_id = "1234"
-    assert db.review(id, 1, inv) == "MANUALLY_APPROVED"
+    assert db.review(id, 1, inv) == "FLAGGED"
     assert Ledger(tmp_path / "db", "other").rows() == []
     with db.connect() as conn:
         assert [
             r[0] for r in conn.execute("SELECT state FROM history ORDER BY event")
-        ] == ["PENDING", "EXTRACTED", "FLAGGED", "FLAGGED", "MANUALLY_APPROVED"]
+        ] == ["PENDING", "EXTRACTED", "FLAGGED", "FLAGGED", "FLAGGED"]
 
 
 def test_rejection(tmp_path):
@@ -295,7 +295,7 @@ def test_gemini_invoice_request_and_response(monkeypatch):
     for key in ("additionalProperties", "additional_properties", "$ref", "$defs"):
         assert f'"{key}":' not in serialized
     assert isinstance(result, ExtractedInvoice)
-    assert result.model_dump() == invoice
+    assert result.model_dump() == {**invoice, "supplier_vat_number": None}
 
 
 @pytest.mark.parametrize("total", [41.70, 41.75, 41.80])
@@ -336,7 +336,11 @@ def test_zimra_labels(tin, device, counter, code):
         f"{tin}: 0123456789\n{device}: 001234\nFiscal Day: 17\n"
         f"{counter}: 42\n{code}: 0123456789ABCDEF\nVAT: 0.75"
     )
-    assert invoice.supplier_tin == "0123456789"
+    if tin == "VAT Reg":
+        assert invoice.supplier_vat_number == "0123456789"
+        assert invoice.supplier_tin is None
+    else:
+        assert invoice.supplier_tin == "0123456789"
     assert invoice.device_id == "001234"
     assert invoice.fiscal_day == 17
     assert invoice.receipt_counter == 42
@@ -345,6 +349,8 @@ def test_zimra_labels(tin, device, counter, code):
     for label, field in zip(
         (tin, device, "Fiscal Day", counter, code), REQUIRED_FDMS_FIELDS
     ):
+        if label == "VAT Reg":
+            field = "supplier_vat_number"
         assert any(
             label in line and line.endswith(field) for line in PROMPT.splitlines()
         )
@@ -582,3 +588,9 @@ def test_decoded_qr_verifies_receipt(valid, monkeypatch):
         receipt = extract_invoice(buf.getvalue(), "OpenAI")
     assert receipt.qr_payload_raw == payload
     assert validate_invoice(receipt).status == "APPROVED"
+
+
+@pytest.mark.parametrize("name", ["01-USD-valid.pdf", "02-ZiG-exempt.png"])
+def test_offline_approval_independent_of_file_identity(name):
+    inv = extract_invoice((SAMPLES / name).read_bytes() + b"\n")
+    assert validate_invoice(inv).status == "APPROVED"

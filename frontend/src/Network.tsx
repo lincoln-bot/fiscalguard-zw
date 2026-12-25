@@ -46,27 +46,6 @@ const nodes = [
   },
 ];
 
-// Keep the star field stable across data refreshes, animation frames and hover.
-function particles() {
-  let seed = 31;
-  const random = () => {
-    seed = (seed * 16807) % 2147483647;
-    return seed / 2147483647;
-  };
-  return Array.from({ length: 220 }, (_, i) => (
-    <i
-      key={i}
-      style={{
-        left: random() * 100 + "%",
-        top: random() * 100 + "%",
-        width: 2 + random() * 2,
-        opacity: random() * 0.5 + 0.08,
-        background: i % 7 ? "#fff" : "var(--lime)",
-      }}
-    />
-  ));
-}
-const sky = particles();
 // Percentage positions keep the radii in CSS pixels as the cluster resizes.
 const coordinate = (offset: number) => 50 + (offset / 96) * 50 + "%";
 const bursts = nodes.map(({ x, y }) => (
@@ -108,9 +87,6 @@ export function Network({ data, open }: OverviewProps) {
   ];
   return (
     <section className="network" aria-label="Workspace shortcuts">
-      <div className="sky" aria-hidden="true">
-        {sky}
-      </div>
       <img className="core" src={core} alt="FG" />
       {nodes.map(({ name, icon: Icon, x, y, href }, i) => {
         const content = (
