@@ -1,27 +1,24 @@
-"""Record the four-screen FiscalGuard UI from its last demo snapshot.
-
-Requires git history, npm, backend dependencies including PyMuPDF and ZBar,
-Playwright with Chromium, ffmpeg and ffprobe. Run python scripts/record_demo.py.
-"""
+"""Run from a checkout with backend dependencies, Playwright Chromium and ffmpeg."""
 
 import io
-import tarfile
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess as sp
 import sys
 import tempfile
 import time
+import uuid
+from pathlib import Path
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 API = "http://127.0.0.1:8000"
 UI = "http://127.0.0.1:4173"
 OUTPUT = ROOT / "assets/fiscalguard_demo.mp4"
-SIZE = dict(width=1920, height=1080)
+SIZE = {"width": 1920, "height": 1080}
 
 
 def probe(path):
@@ -43,6 +40,8 @@ def probe(path):
 
 def verify(info):
     stream = info["streams"][0]
+    if stream.get("pix_fmt") != "yuv420p":
+        raise ValueError("Unexpected pixel format")
     if (
         stream["codec_name"],
         stream["width"],
@@ -67,51 +66,152 @@ def ready(process, url):
     raise TimeoutError(url)
 
 
-def walkthrough(page, root):
-    page.set_default_timeout(4000)
-    page.goto(UI)
-    page.locator(".arc").first.wait_for()
-    page.evaluate("document.fonts.ready")
-    # Keep the built-in illustrative overview while preparing the real sample ledger.
-    headers = {"X-Workspace": page.evaluate("localStorage.fiscalWorkspace")}
-    for sample in sorted((root / "data/sample_invoices").glob("0[1-6]-*")):
-        result = page.request.post(
-            f"{API}/api/audit/sample/{sample.name}", headers=headers
-        )
-        if result.json().get("state") != "APPROVED":
-            raise RuntimeError(result.text())
+def seed(db, workspace):
+    """Supply deterministic extraction fixtures, then run real checks and reviews."""
+    from datetime import datetime
+    from unittest.mock import patch
 
-    # Preserve the native scan animation long enough to read on fast local hardware.
+    import qrcode
+    from openpyxl import Workbook
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen.canvas import Canvas
+
+    from src.config import HARARE, vat_rate
+    from src.ingest import Ledger
+    from src.schemas import ExtractedInvoice
+
+    ledger = Ledger(db, workspace)
+    today = datetime.now(HARARE).date()
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["supplier_tin", "invoice_number", "vat_amount", "currency"])
+    base = json.loads((ROOT / "data/ground_truth.json").read_text())[
+        "01-USD-valid.pdf"
+    ]["invoice"]
+    for number, (supplier, product, price) in enumerate(
+        [
+            ("Harare Hardware", "Cement delivery", 840),
+            ("Bulawayo Office Supplies", "Printer cartridges", 320),
+            ("Mutare Timber Traders", "Pine boards", 540),
+        ],
+        1,
+    ):
+        issued = today.replace(day=max(1, today.day - number))
+        vat = float(vat_rate(issued) * price)
+        code = f"AC29B00F1CDE{number:04}"
+        device = 30000 + number
+        qr = f"https://fdms.zimra.co.zw/{device:010}{issued:%d%m%Y}{number:010}{code}"
+        inv = ExtractedInvoice(
+            **{
+                **base,
+                "supplier_name": supplier,
+                "supplier_tin": str(2000000000 + number),
+                "invoice_number": f"ZW-{2100 + number}",
+                "invoice_date": issued.isoformat(),
+                "buyer_name": "Mbare Trading",
+                "buyer_tin": None if number == 3 else "2000123456",
+                "device_id": str(device),
+                "receipt_counter": number,
+                "verification_code": code,
+                "qr_payload_raw": qr,
+                "subtotal": price,
+                "vat_amount": vat,
+                "total_amount": price + vat,
+                "line_items": [
+                    {
+                        "description": product,
+                        "quantity": 1,
+                        "unit_price": price,
+                        "total": price,
+                    }
+                ],
+            }
+        )
+        pdf = io.BytesIO()
+        canvas = Canvas(pdf)
+        for i, line in enumerate(
+            [
+                supplier,
+                f"Sample tax invoice {inv.invoice_number}   {issued}",
+                f"Supplier TIN {inv.supplier_tin}",
+                f"Buyer {inv.buyer_name}   {inv.buyer_tin or ''}",
+                f"1 x {product}   USD {price:.2f}",
+                f"VAT {vat_rate(issued):.1%}   USD {vat:.2f}",
+                f"Total USD {price + vat:.2f}",
+                f"Device {device}   Day {inv.fiscal_day}   Receipt {number}",
+                code,
+            ]
+        ):
+            canvas.drawString(60, 760 - 26 * i, line)
+        canvas.drawImage(ImageReader(qrcode.make(qr).get_image()), 60, 350, 170, 170)
+        canvas.save()
+        # Model a missed TIN, then log its correction against the printed invoice.
+        extracted = inv.model_copy(update={"buyer_tin": None}) if number == 1 else inv
+        with patch("src.ingest.extract_invoice", return_value=extracted):
+            key, _ = ledger.audit(inv.invoice_number + ".pdf", pdf.getvalue(), "Demo")
+        if number == 1:
+            ledger.review(
+                key,
+                0,
+                inv,
+                edited_by="T. Moyo",
+                reason="Confirmed buyer TIN on original receipt",
+            )
+            sample = pdf.getvalue()
+        if number != 2:
+            sheet.append([inv.supplier_tin, inv.invoice_number, vat, inv.currency])
+    schedule = io.BytesIO()
+    book.save(schedule)
+    return sample, schedule.getvalue()
+
+
+def walkthrough(page, fixtures):
+    workspace, sample, schedule = fixtures
+    page.set_default_timeout(5000)
+    headers = {"X-Workspace": workspace}
+    result = page.request.post(
+        API + "/api/tarms/import",
+        headers=headers,
+        multipart={
+            "file": {
+                "name": "TaRMS.xlsx",
+                "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "buffer": schedule,
+            }
+        },
+    )
+    if not result.ok:
+        raise RuntimeError(result.text())
+    report = page.request.get(API + "/api/work-queue", headers=headers).json()
+    if (
+        report["counts"] != {"Ready to claim": 1, "At risk": 1, "Needs review": 1}
+        or report["audit_count"] != 1
+    ):
+        raise RuntimeError(report)
+    print(report, flush=True)
+    page.add_init_script(f"localStorage.fiscalWorkspace = '{workspace}'")
+    page.goto(UI)
+    page.locator(".network").wait_for()
+    page.evaluate("document.fonts.ready")
     page.evaluate(
-        """async api => {
-      const original = window.fetch;
-      // All preview requests in this walkthrough refer to the same receipt.
-      const preview = await original(api+'/api/preview/sample/07-USD-vat-error.pdf',
-        {headers:{'X-Workspace':localStorage.fiscalWorkspace}});
-      if (!preview.ok) throw Error('Receipt preview unavailable');
-      const image = await preview.blob();
-      document.querySelector('main').style.minHeight = '110vh';
-      window.fetch = async (...args) => {
-        if (String(args[0]).includes('/api/preview/')) return new Response(image);
-        const response = original(...args);
-        if (String(args[0]).includes('/audit/sample/'))
-          await new Promise(done => setTimeout(done, 2550));
-        return response;
-      };
+        """() => {
       const pointer = document.createElement('div');
       pointer.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;filter:drop-shadow(0 2px 3px #0005)';
       pointer.innerHTML = '<svg width="28" height="34"><path fill="#17213a" stroke="white" stroke-width="2" d="M2 2L3 27L10 21L15 32L20 29L15 19L25 18Z"/></svg>';
       const mount = () => (document.querySelector('dialog[open]') || document.body).append(pointer);
-      new MutationObserver(mount).observe(document.querySelector('dialog'),{attributes:true,attributeFilter:['open']});
+      new MutationObserver(() => {
+        const parent = document.querySelector('dialog[open]') || document.body;
+        if (pointer.parentNode !== parent) mount();
+      }).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['open']});
       mount();
       document.addEventListener('mousemove', e => {
         pointer.style.transform = 'translate('+e.clientX+'px,'+e.clientY+'px)';
       });
     }""",
-        API,
     )
-    x, y = 1520, 395
-    page.mouse.move(x, y)
+    x, y = 950, 525
+    page.mouse.move(x, y, steps=25)
+    page.wait_for_timeout(650)
     origin = time.monotonic()
 
     def at(seconds):
@@ -141,42 +241,44 @@ def walkthrough(page, root):
     def nav(label):
         return page.locator("nav").get_by_text(label, exact=True)
 
-    move((1150, 605), 1.6, 0.9, False)
-    at(2)
-    page.evaluate("window.scrollTo({top:90,behavior:'smooth'})")
-    at(3.5)
-    page.evaluate("window.scrollTo({top:0,behavior:'smooth'})")
-    move(nav("Live Scanner"), 5)
-    move(nav("Sample Invoices"), 6.35, 0.4)
-    move(page.locator(".sample").filter(has_text="07-USD"), 7.45)
-    page.locator(".dossier").wait_for()
-    at(12.35)
-    page.keyboard.press("Escape")
-    move(nav("Exception Triage"), 13, 0.55)
-    move(page.locator("tbody tr").first.locator("td").first, 14.55)
-    page.locator(".detail").wait_for()
-    at(16.35)
-    page.evaluate(
-        "document.querySelector('dialog').scrollTo({top:3000,behavior:'smooth'})"
+    def node(label):
+        return page.locator(f'.node[aria-label="{label}"] .tile')
+
+    move(node("Upload & Scan"), 0.8, 0.65, False)
+    move(node("TaRMS Sync"), 2.85, 0.8, False)
+    move(node("Work Queue"), 4.75, 0.65, False)
+    at(6)
+    page.mouse.click(x, y)
+    for end, label in [
+        (7.55, "Harare Hardware"),
+        (9.5, "Not in TaRMS"),
+        (11.45, "Missing buyer TIN"),
+    ]:
+        move(page.locator("tbody").get_by_text(label, exact=True), end, click=False)
+    move(page.locator("header").get_by_text("Add Receipts", exact=True), 13)
+    dialog = page.locator("dialog[open]")
+    dialog.locator("input[type=file]").first.set_input_files(
+        {
+            "name": f"ZW-2101 · {report['rate']:.1%} VAT · FDMS QR.pdf",
+            "mimeType": "application/pdf",
+            "buffer": sample,
+        }
     )
-    page.once("dialog", lambda dialog: dialog.accept())
-    with page.expect_response("**/resolve") as response:
-        move(page.get_by_text("Reject invoice", exact=True), 17.95)
-    if response.value.json()["state"] != "REJECTED":
-        raise RuntimeError("Review failed")
-    page.evaluate(
-        "document.querySelector('dialog').scrollTo({top:0,behavior:'smooth'})"
-    )
-    at(19.25)
-    page.keyboard.press("Escape")
-    move(nav("Ledger"), 20)
-    page.locator("tbody tr").nth(6).wait_for()
-    move(page.get_by_text("Export CSV", exact=True), 22, 0.9, False)
-    at(26.0)
+    method = dialog.locator("select")
+    move(method, 14.8, click=False)
+    method.select_option("Gemini")
+    move(dialog.locator(".external"), 16.1, click=False)
+    move(dialog.get_by_label("Close"), 18.25)
+    move(nav("TaRMS Reconcile"), 19, 0.55)
+    page.locator("table.matching").wait_for()
+    move(page.get_by_role("columnheader", name="TaRMS VAT"), 20.45, click=False)
+    move(nav("Audit Log"), 22.35)
+    page.get_by_text("T. Moyo", exact=True).wait_for()
+    at(26)
     return time.monotonic() - origin
 
 
-def record(tmp, root):
+def record(tmp, fixtures):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
@@ -189,13 +291,13 @@ def record(tmp, root):
         )
         video = page.video
         try:
-            elapsed = walkthrough(page, root)
+            elapsed = walkthrough(page, fixtures)
         finally:
             page.context.close()
             browser.close()
         source = video.path()
-    # Compensate for recorder lead-in observed against the navigation clicks.
-    start = max(0, float(probe(source)["format"]["duration"]) - elapsed + 0.85)
+    # Trim setup and the Excel import, retaining the full first hover.
+    start = max(0, float(probe(source)["format"]["duration"]) - elapsed)
     dest = Path(tmp) / OUTPUT.name
     sp.run(
         [
@@ -231,69 +333,68 @@ def record(tmp, root):
 
 
 def main():
-    # Current main replaced the four screens. Build both matching services
-    # in isolation without touching the checkout or the user's ledger.
-    revision = "55f4700c496291a4a5cc2986e06cbe94509fcd95"
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        snapshot = sp.check_output(
-            ["git", "archive", revision, "frontend", "backend", "src", "data"], cwd=ROOT
+    with tempfile.TemporaryDirectory() as tmp:
+        frontend = Path(tmp) / "frontend"
+        shutil.copytree(
+            ROOT / "frontend",
+            frontend,
+            ignore=shutil.ignore_patterns("dist", "node_modules"),
         )
-        with tarfile.open(fileobj=io.BytesIO(snapshot)) as archive:
-            archive.extractall(root, filter="data")
-        run_demo(root)
+        run_demo(frontend, tmp)
 
 
-def run_demo(root):
-    frontend = root / "frontend"
+def run_demo(frontend, tmp):
+    workspace = str(uuid.uuid4())
+    fixtures = (workspace, *seed(Path(tmp) / "demo.db", workspace))
     sp.run(["npm", "ci"], cwd=frontend, check=True)
-    sp.run(["npm", "pkg", "set", "scripts.preview=vite preview"], cwd=frontend, check=True)
+    sp.run(
+        ["npm", "pkg", "set", "scripts.preview=vite preview"], cwd=frontend, check=True
+    )
     sp.run(
         ["npm", "run", "build"],
         cwd=frontend,
         check=True,
         env=dict(os.environ, VITE_API_URL=API),
     )
-    with tempfile.TemporaryDirectory() as tmp:
-        servers = []
-        try:
-            for command, cwd, url in [
-                (
-                    [sys.executable, "-m", "uvicorn", "src.api:app", "--port", "8000"],
-                    root,
-                    API,
-                ),
-                (
-                    [
-                        "npm",
-                        "run",
-                        "preview",
-                        "--",
-                        "--port",
-                        "4173",
-                        "--strictPort",
-                        "--host",
-                        "127.0.0.1",
-                    ],
-                    frontend,
-                    UI,
-                ),
-            ]:
-                servers.append(
-                    sp.Popen(
-                        command,
-                        cwd=cwd,
-                        start_new_session=True,
-                        env=dict(os.environ, FISCALGUARD_DB=str(Path(tmp) / "demo.db")),
-                    )
+    servers = []
+    try:
+        for command, cwd, url in [
+            (
+                [sys.executable, "-m", "uvicorn", "src.api:app", "--port", "8000"],
+                ROOT,
+                API,
+            ),
+            (
+                [
+                    "npm",
+                    "run",
+                    "preview",
+                    "--",
+                    "--port",
+                    "4173",
+                    "--strictPort",
+                    "--host",
+                    "127.0.0.1",
+                ],
+                frontend,
+                UI,
+            ),
+        ]:
+            servers.append(
+                sp.Popen(
+                    command,
+                    cwd=cwd,
+                    start_new_session=True,
+                    env=dict(os.environ, FISCALGUARD_DB=str(Path(tmp) / "demo.db")),
                 )
-                ready(servers[-1], url)
-            record(tmp, root)
-        finally:
-            for server in reversed(servers):
-                if server.poll() is None:
-                    os.killpg(server.pid, signal.SIGTERM)
-                server.wait()
+            )
+            ready(servers[-1], url)
+        record(tmp, fixtures)
+    finally:
+        for server in reversed(servers):
+            if server.poll() is None:
+                os.killpg(server.pid, signal.SIGTERM)
+            server.wait()
 
 
 if __name__ == "__main__":
