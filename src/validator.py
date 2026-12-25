@@ -75,6 +75,12 @@ def fiscal_errors(inv: ExtractedInvoice) -> list[str]:
             errors.append("QR device id does not match the printed receipt.")
         if ids[1] != inv.receipt_counter:
             errors.append("QR receipt counter does not match the printed receipt.")
+        match = FDMS_QR.fullmatch(qr)
+        if datetime.strptime(match[2], "%d%m%Y").date().isoformat() != inv.invoice_date:
+            errors.append("QR date does not match the printed receipt.")
+        code = re.sub(r"[ -]", "", inv.verification_code or "")
+        if code and code.upper() != match[4].upper():
+            errors.append("QR verification code does not match the printed receipt.")
     matching_qr = ids is not None and not errors
     for field in REQUIRED_FDMS_FIELDS:
         if field == "verification_code" and matching_qr and not inv.verification_code:
@@ -160,7 +166,9 @@ def audit_summary(
     )
 
 
-def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
+def validate_invoice(
+    inv: ExtractedInvoice, *, buyer_tin=None, confirmed=False, unsupported_device=False
+) -> ValidationResult:
     errors = []
     if normalize_currency(inv.currency) not in SUPPORTED_CURRENCIES:
         errors.append("Unsupported currency. Use USD or ZiG.")
@@ -176,14 +184,20 @@ def validate_invoice(inv: ExtractedInvoice) -> ValidationResult:
         if not ZIG_START <= issued <= tomorrow:
             errors.append("Invoice date outside the allowed range.")
 
-    if inv.document_type == "TAX_INVOICE":
+    if inv.document_type == "TAX_INVOICE" or buyer_tin:
         if not (inv.buyer_name or "").strip():
             errors.append("Missing buyer name.")
         if not valid_field("buyer_tin", inv.buyer_tin):
             errors.append("Missing or invalid buyer tin (10 digits).")
 
+        elif buyer_tin and inv.buyer_tin != buyer_tin:
+            errors.append("Buyer TIN does not match this workspace.")
+    if unsupported_device:
+        errors.append(
+            "Missing device ID on the original scan. Request a replacement or rescan with a matching QR."
+        )
     errors.extend(fiscal_errors(inv))
-    if inv.confidence_score < CONFIDENCE_THRESHOLD:
+    if not confirmed and inv.confidence_score < CONFIDENCE_THRESHOLD:
         errors.append(
             f"Extraction confidence {inv.confidence_score:.1%} below {CONFIDENCE_THRESHOLD:.0%}. Review the source."
         )

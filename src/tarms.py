@@ -15,7 +15,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 from backend.dashboard import APPROVED
 from src.config import HARARE, SUPPORTED_CURRENCIES
-from src.schemas import normalize_currency
+from src.schemas import normalize_currency, signed_amount
 from src.validator import valid_field
 
 TARMS_TOLERANCE = Decimal("0.05")
@@ -44,7 +44,10 @@ HEADERS = {
     "currency": ("currency", "currencycode"),
     "invoice_date": ("invoicedate", "date", "receiptdate"),
 }
-ALIASES = {alias: name for name, aliases in HEADERS.items() for alias in aliases}
+CLAIM_FIELDS = {"inputtaxclaimed": "claimed", "claimable": "claimable"}
+ALIASES = CLAIM_FIELDS | {
+    alias: name for name, aliases in HEADERS.items() for alias in aliases
+}
 
 
 class InvalidSchedule(ValueError):
@@ -158,8 +161,35 @@ def parse_schedule(data: bytes, filename: str, period: str) -> list[dict]:
             raise InvalidSchedule(
                 f"Invalid data or wrong VAT period on row {number}."
             ) from None
+        extra = {}
+        if "claimed" in columns and "claimable" in columns:
+            decision = field("claimable").casefold()
+            if decision not in ("", "yes", "no"):
+                raise InvalidSchedule(f"Expected Yes or No on row {number}.")
+            claimed = field("claimed")
+            if claimed:
+                try:
+                    value = Decimal(claimed)
+                    if (
+                        not value.is_finite()
+                        or abs(value) > abs(vat)
+                        or value != value.quantize(Decimal(".01"))
+                    ):
+                        raise ValueError
+                except (ValueError, InvalidOperation):
+                    raise InvalidSchedule(
+                        f"Invalid claimed amount on row {number}."
+                    ) from None
+            extra = {
+                "claimed": claimed,
+                "claimable": decision,
+                "source_row": number,
+                "claim_col": columns["claimed"] + 1,
+                "decision_col": columns["claimable"] + 1,
+            }
         entries.append(
             {
+                **extra,
                 "supplier_tin": tin,
                 "supplier_name": field("supplier_name"),
                 "invoice_number": invoice,
@@ -174,15 +204,32 @@ def parse_schedule(data: bytes, filename: str, period: str) -> list[dict]:
     return entries
 
 
-def schedule_for(store, period, *, replace_with=None):
-    """Store only the parsed schedule. Reviews and new scans must affect future exports."""
+def schedule_for(store, period, *, replace_with=None, workbook=None, template=False):
+    """Replace parsed entries and their source workbook atomically."""
     with store.connect() as db:
         db.execute(
             """CREATE TABLE IF NOT EXISTS tarms_schedules(
                workspace TEXT NOT NULL, period TEXT NOT NULL, entries TEXT NOT NULL,
                PRIMARY KEY(workspace, period))"""
         )
+        db.execute("""CREATE TABLE IF NOT EXISTS tarms_templates(
+            workspace TEXT, period TEXT, source BLOB, PRIMARY KEY(workspace,period))""")
+        if template:
+            row = db.execute(
+                """SELECT entries,source FROM tarms_schedules JOIN tarms_templates USING(workspace,period)
+               WHERE workspace=? AND period=?""",
+                (store.workspace, period),
+            ).fetchone()
+            if not row or not row["source"]:
+                raise InvalidSchedule(
+                    "Import a TaRMS Excel download with Input Tax Claimed and Claimable columns first."
+                )
+            return json.loads(row["entries"]), row["source"]
         if replace_with is not None:
+            db.execute(
+                "INSERT OR REPLACE INTO tarms_templates VALUES(?,?,?)",
+                (store.workspace, period, workbook),
+            )
             db.execute(
                 """INSERT INTO tarms_schedules(workspace, period, entries) VALUES(?,?,?)
                    ON CONFLICT(workspace, period) DO UPDATE SET entries=excluded.entries""",
@@ -244,12 +291,16 @@ def _decision(row, entry, ambiguous):
         return "At risk", "Ambiguous schedule match", "Review"
     if entry is None:
         return "At risk", "Not in TaRMS", "Message supplier"
+    if entry.get("claimable") == "no":
+        return "At risk", "Marked non-claimable", "Review"
     if entry["currency"] and inv["currency"] != entry["currency"]:
         return "At risk", "Currency differs", "Review"
-    if (
-        abs(Decimal(str(inv["vat_amount"])) - Decimal(entry["vat_amount"]))
-        > TARMS_TOLERANCE
-    ):
+    if entry.get("invoice_date") and inv["invoice_date"] != entry["invoice_date"]:
+        return "At risk", "Invoice date differs", "Review"
+    amount = Decimal(entry["vat_amount"])
+    if inv.get("document_type") == "CREDIT_NOTE":
+        amount = -abs(amount)
+    if abs(Decimal(str(signed_amount(inv, "vat_amount"))) - amount) > TARMS_TOLERANCE:
         return "At risk", f"Differs: {entry['vat_amount']}", "Review"
     return "Ready to claim", "None", "Claim"
 
@@ -273,10 +324,21 @@ def reconcile(receipts, schedule):
             paired.add(keys[0])
             entry = by_key[keys[0]][0]
         category, problem, action = _decision(row, entry, ambiguous)
+        claim_amount = None
+        if category == "Ready to claim" and "claimed" in entry:
+            vat = Decimal(str(signed_amount(inv, "vat_amount")))
+            limit = min(abs(vat), abs(Decimal(entry["vat_amount"])))
+            if entry["claimed"]:
+                limit = min(limit, abs(Decimal(entry["claimed"])))
+            claim_amount = str(-limit if vat < 0 else limit)
         items.append(
             {
+                "supplier_vat_number": inv.get("supplier_vat_number"),
+                "claim_amount": claim_amount,
                 **{field: inv.get(field) for field in HEADERS},
+                "source_row": entry.get("source_row") if entry else None,
                 "invoice_id": row["id"],
+                "vat_amount": signed_amount(inv, "vat_amount"),
                 "tarms_vat": entry["vat_amount"] if entry else None,
                 "tarms_currency": entry["currency"] if entry else None,
                 "category": category,
@@ -312,6 +374,7 @@ FIELDS = (
     "invoice_date",
     "supplier_name",
     "supplier_tin",
+    "supplier_vat_number",
     "invoice_number",
     "receipt_counter",
     "currency",
@@ -332,7 +395,7 @@ def export_csv(items):
         writer.writerow(
             f"{Decimal(str(item[k])):.2f}"
             if k in AMOUNTS and item[k] is not None
-            else safe_text(item[k])
+            else safe_text(item.get(k))
             for k in FIELDS
         )
     return buf.getvalue()
@@ -346,7 +409,7 @@ def export_xlsx(items):
     for item in items:
         cells = []
         for key in FIELDS:
-            value = item[key]
+            value = item.get(key)
             cell = WriteOnlyCell(sheet)
             if value is not None:
                 if key in AMOUNTS:
@@ -358,6 +421,52 @@ def export_xlsx(items):
                     cell.data_type = "s"
             cells.append(cell)
         sheet.append(cells)
+    buf = io.BytesIO()
+    book.save(buf)
+    return buf.getvalue()
+
+
+def claim_draft(source, schedule, items):
+    """Keep source columns and worksheet formatting. Omit deferred lines."""
+    ready = {
+        item["source_row"]: item
+        for item in items
+        if item["category"] == "Ready to claim"
+    }
+    if not ready:
+        raise InvalidSchedule("No matching claimable receipts for this period.")
+    book = load_workbook(io.BytesIO(source), keep_links=False)
+    sheet = book.worksheets[0]
+    if (
+        sheet.tables
+        or sheet.merged_cells
+        or sheet.max_column > 256
+        or sheet.max_row > 50000
+    ):
+        raise InvalidSchedule(
+            "Use a plain single-sheet TaRMS download without tables or merged cells."
+        )
+    target = schedule[0]["source_row"]
+    for entry in schedule:
+        number = entry["source_row"]
+        if number not in ready:
+            continue
+        item = ready[number]
+        if number != target:
+            from copy import copy
+
+            for cell in sheet[number]:
+                dest = sheet.cell(target, cell.column)
+                dest.value = cell.value
+                dest.data_type = cell.data_type
+                dest._style = copy(cell._style)
+                dest.comment = copy(cell.comment)
+                dest.hyperlink = copy(cell.hyperlink)
+        sheet.cell(target, entry["claim_col"]).value = Decimal(item["claim_amount"])
+        sheet.cell(target, entry["decision_col"]).value = "Yes"
+        target += 1
+    if target <= sheet.max_row:
+        sheet.delete_rows(target, sheet.max_row - target + 1)
     buf = io.BytesIO()
     book.save(buf)
     return buf.getvalue()

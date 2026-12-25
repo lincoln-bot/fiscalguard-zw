@@ -11,6 +11,7 @@ import {
 import { Receipt } from "./Receipt";
 
 export type Panel =
+  | "Compare records"
   | "Import TaRMS"
   | "Export schedule"
   | "Add Receipts"
@@ -51,18 +52,37 @@ export function Dialog({ panel, period, close, refresh, open }: Props) {
       refresh(period, "TaRMS schedule imported for " + period + ".");
     });
   }
+  function compare(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const body = new FormData(e.currentTarget);
+    const source = body.get("source");
+    run(async () =>
+      save(
+        await request("records/" + source + "?period=" + period, body),
+        source + "-" + period + ".csv",
+      ),
+    );
+  }
+  async function save(res: Response, filename: string) {
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    close();
+  }
   function download(format: string) {
     run(async () => {
-      const res = await request(
-        "tarms/export?period=" + period + "&format=" + format,
+      if (format === "claims")
+        return save(
+          await request("tarms/claims?period=" + period),
+          "claims-draft-" + period + ".xlsx",
+        );
+      return save(
+        await request("tarms/export?period=" + period + "&format=" + format),
+        "tarms-" + period + "." + format,
       );
-      const url = URL.createObjectURL(await res.blob());
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "tarms-" + period + "." + format;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      close();
     });
   }
   const detail = typeof panel !== "string";
@@ -99,14 +119,40 @@ export function Dialog({ panel, period, close, refresh, open }: Props) {
             </p>
             <p>
               Ready to claim means the receipt passed local checks and matched
-              the imported schedule. Confirm eligibility before filing.
-              FiscalGuard does not file claims or contact suppliers.
+              the imported schedule. At Risk includes VAT awaiting review.
+              Confirm eligibility before filing. FiscalGuard does not file
+              claims or contact suppliers.
             </p>
             <p>
               This browser stores your workspace key. Use a separate browser
               profile for sample receipts, which count toward period totals.
             </p>
           </>
+        )}
+        {panel === "Compare records" && (
+          <form onSubmit={compare}>
+            <p>
+              Compare {period} records to receipt totals. This downloads a CSV
+              report without changing approvals or storing your file.
+            </p>
+            <label>
+              Record type
+              <select name="source">
+                <option value="bank">Bank statement</option>
+                <option value="purchases">Purchase records</option>
+              </select>
+            </label>
+            <p>
+              Include Date (YYYY-MM-DD), Invoice Number, Currency and Amount.
+              Use negative bank payments and positive purchase totals. Reverse
+              signs for credits.
+            </p>
+            <label>
+              Single-sheet Excel workbook or CSV
+              <input type="file" name="file" accept=".xlsx,.csv" required />
+            </label>
+            <button className="primary">Compare and download</button>
+          </form>
         )}
         {panel === "Import TaRMS" && (
           <form onSubmit={schedule}>
@@ -120,6 +166,9 @@ export function Dialog({ panel, period, close, refresh, open }: Props) {
               <input type="file" name="file" accept=".xlsx,.csv" required />
             </label>
             <button className="primary">Import schedule</button>
+            <button type="button" onClick={() => open("Compare records")}>
+              Compare bank or purchase records
+            </button>
           </form>
         )}
         {panel === "Add Receipts" && (
@@ -128,12 +177,12 @@ export function Dialog({ panel, period, close, refresh, open }: Props) {
         {panel === "Export schedule" && (
           <>
             <p>
-              Download all rows for <b className="mono">{period}</b>, including
-              unresolved items and their next actions. Table filters do not
-              affect the download.
+              Download a reconciliation report with all rows for{" "}
+              <b className="mono">{period}</b>, including unresolved items and
+              their next actions. Table filters do not affect the download.
             </p>
             <div className="actions">
-              <button className="primary" onClick={() => download("xlsx")}>
+              <button onClick={() => download("xlsx")}>
                 <Download />
                 Excel (.xlsx)
               </button>
@@ -142,6 +191,16 @@ export function Dialog({ panel, period, close, refresh, open }: Props) {
                 CSV
               </button>
             </div>
+            <h3>TaRMS claim draft</h3>
+            <p>
+              Requires the original Excel download with Input Tax Claimed and
+              Claimable columns. Only ready rows are included. Check amounts,
+              credits and deferred rows before filing.
+            </p>
+            <button className="primary" onClick={() => download("claims")}>
+              <Download />
+              Download claim draft
+            </button>
           </>
         )}
         {detail && (
@@ -213,10 +272,10 @@ function Upload({
   return (
     <form onSubmit={submit}>
       <label>
-        PDF, JPEG or PNG · Up to 12 MiB per file
+        PDF, JPEG, HEIC or PNG · Up to 12 MiB per file
         <input
           type="file"
-          accept="application/pdf,image/jpeg,image/png"
+          accept="application/pdf,image/jpeg,image/png,image/heic,image/heif,.heic,.heif"
           multiple
           onChange={(e) => select(e.target.files)}
         />
@@ -254,8 +313,8 @@ function Upload({
       </label>
       <p>
         FiscalGuard stores uploads and review history on the server. Offline OCR
-        uses no external AI. New non-sample receipts processed offline stay
-        flagged for low confidence.
+        uses no external AI. Check low-confidence scans against the original
+        before confirming them.
       </p>
       {files.length === 1 && (
         <label className="consent">

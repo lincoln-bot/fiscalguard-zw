@@ -10,7 +10,7 @@ from pathlib import Path
 from src.errors import AuditConflict
 from src.extractor import extract_invoice, is_sample
 from src.schemas import ExtractedInvoice
-from src.validator import FORMATS, valid_field, validate_invoice
+from src.validator import FORMATS, parse_fdms_qr, valid_field, validate_invoice
 
 
 def file_hash(data: bytes) -> str:
@@ -23,6 +23,7 @@ class Ledger:
         self.workspace = workspace
         with self.connect() as db:
             db.executescript("""
+            CREATE TABLE IF NOT EXISTS buyers(workspace TEXT PRIMARY KEY, tin TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS invoices(
               id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, digest TEXT NOT NULL,
               filename TEXT NOT NULL, source BLOB NOT NULL, provider TEXT NOT NULL,
@@ -42,6 +43,35 @@ class Ledger:
               event INTEGER PRIMARY KEY, invoice_id INTEGER REFERENCES invoices(id),
               state TEXT, extracted TEXT, validation TEXT, occurred_at TEXT DEFAULT CURRENT_TIMESTAMP);
             """)
+
+    def buyer(self):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT tin FROM buyers WHERE workspace=?", (self.workspace,)
+            ).fetchone()
+            return row[0] if row else None
+
+    def configure_buyer(self, tin):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not valid_field("buyer_tin", tin) or self.buyer():
+                raise ValueError(
+                    "Enter a valid buyer TIN for an unconfigured workspace."
+                )
+            db.execute("INSERT INTO buyers VALUES(?,?)", (self.workspace, tin))
+            # Existing approvals must also satisfy the new ownership and QR checks.
+            for row in db.execute(
+                "SELECT * FROM invoices WHERE workspace=? AND state IN ('APPROVED','MANUALLY_APPROVED')",
+                (self.workspace,),
+            ).fetchall():
+                inv = ExtractedInvoice.model_validate_json(row["extracted"])
+                result = self.review_checks(db, row["id"], inv, tin, False)
+                if result.status == "FLAGGED":
+                    db.execute(
+                        "UPDATE invoices SET state='FLAGGED',validation=?,revision=revision+1 WHERE id=?",
+                        (result.model_dump_json(), row["id"]),
+                    )
+                    self.record(db, row["id"])
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -72,7 +102,7 @@ class Ledger:
 
     def _duplicate(self, db, inv: ExtractedInvoice, exclude_id: int = 0) -> int | None:
         # The expression index covers existing ledgers and follows corrections.
-        fields = ("supplier_tin", "device_id", "receipt_counter")
+        fields = ("supplier_tin", "device_id", "receipt_counter", "fiscal_day")
         if not all(valid_field(key, getattr(inv, key)) for key in fields):
             return None
         row = db.execute(
@@ -80,12 +110,14 @@ class Ledger:
                AND json_extract(extracted,'$.supplier_tin')=?
                AND ltrim(json_extract(extracted,'$.device_id'), '0')=?
                AND json_extract(extracted,'$.receipt_counter')=?
+               AND json_extract(extracted,'$.fiscal_day')=?
                AND id != ? ORDER BY id LIMIT 1""",
             (
                 self.workspace,
                 inv.supplier_tin,
                 inv.device_id.lstrip("0"),
                 inv.receipt_counter,
+                inv.fiscal_day,
                 exclude_id,
             ),
         ).fetchone()
@@ -106,7 +138,7 @@ class Ledger:
         inv = extract_invoice(data, provider)
         if is_sample(data):
             provider = "Demo"
-        result = validate_invoice(inv)
+        result = validate_invoice(inv, buyer_tin=self.buyer())
         with self.connect() as db:
             # Serialize the fiscal lookup and write, including concurrent uploads.
             db.execute("BEGIN IMMEDIATE")
@@ -149,6 +181,34 @@ class Ledger:
             self.record(db, id)
             return id, False
 
+    @staticmethod
+    def review_checks(db, id, inv, tin, confirmed):
+        scan = db.execute(
+            "SELECT extracted FROM history WHERE invoice_id=? AND state='EXTRACTED' ORDER BY event DESC LIMIT 1",
+            (id,),
+        ).fetchone()
+        source = ExtractedInvoice.model_validate_json(scan[0]) if scan else inv
+        if (
+            source.verification_code
+            and inv.qr_payload_raw
+            and not inv.verification_code
+        ):
+            inv.verification_code = source.verification_code
+        if (
+            tin
+            and valid_field("buyer_tin", source.buyer_tin)
+            and source.buyer_tin != tin
+        ):
+            inv.buyer_tin = source.buyer_tin
+        unsupported = (
+            not source.device_id
+            and bool(inv.device_id)
+            and not parse_fdms_qr(inv.qr_payload_raw or "")
+        )
+        return validate_invoice(
+            inv, buyer_tin=tin, confirmed=confirmed, unsupported_device=unsupported
+        )
+
     def review(
         self,
         id: int,
@@ -157,6 +217,7 @@ class Ledger:
         *,
         edited_by: str = "unspecified",
         reason: str = "Manual review",
+        confirmed: bool = False,
     ) -> str:
         if not edited_by.strip() or not reason.strip():
             raise ValueError("Reviewer and reason cannot be blank.")
@@ -187,7 +248,20 @@ class Ledger:
                     changes.append((field, before[field], value))
                 if self._duplicate(db, inv, id):
                     raise ValueError("Duplicate fiscal receipt in this workspace.")
-                result = validate_invoice(inv)
+                submitted_tin, submitted_code = inv.buyer_tin, inv.verification_code
+                result = self.review_checks(db, id, inv, self.buyer(), confirmed)
+                if submitted_tin != inv.buyer_tin:
+                    raise ValueError(
+                        "The original buyer TIN belongs to another business. Request a corrected invoice or rescan."
+                    )
+                if submitted_code != inv.verification_code:
+                    raise ValueError(
+                        "Keep the printed verification code for QR comparison."
+                    )
+                if confirmed:
+                    changes.append(
+                        ("source_checked", None, "All fields and line items")
+                    )
                 state = (
                     "MANUALLY_APPROVED" if result.status == "APPROVED" else "FLAGGED"
                 )

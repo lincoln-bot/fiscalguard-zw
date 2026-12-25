@@ -16,6 +16,7 @@ import {
 import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "./style.css";
+import { Access } from "./Access";
 import mark from "./icon.svg";
 import { json, type AuditEntry, type Dashboard } from "./api";
 import { InstallApp } from "./InstallApp";
@@ -82,12 +83,13 @@ const commands = [
   "Import TaRMS",
   "Export schedule",
   "Queue guide",
+  "Compare records",
 ] as const;
 type Command = (typeof commands)[number];
 
 function currentPage(): Page {
   const hash = location.hash.slice(1);
-  return Object.hasOwn(pages, hash) ? (hash as Page) : "overview";
+  return Object.hasOwn(pages, hash) ? (hash as Page) : "queue";
 }
 
 function Jump({
@@ -239,6 +241,7 @@ function App() {
       target === "Add Receipts" ||
       target === "Import TaRMS" ||
       target === "Export schedule" ||
+      target === "Compare records" ||
       target === "Queue guide"
     )
       setPanel(target);
@@ -362,6 +365,9 @@ function App() {
             </button>
           </div>
           <InstallApp />
+          <button onClick={() => window.dispatchEvent(new Event("lock"))}>
+            Sign out
+          </button>
           <button onClick={() => setPanel("Queue guide")}>
             <CircleHelp />
             Queue guide
@@ -382,4 +388,8 @@ function App() {
     </MotionConfig>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  <Access>
+    <App />
+  </Access>,
+);

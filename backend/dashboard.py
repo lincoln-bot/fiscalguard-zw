@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from src.config import SAMPLES, STANDARD_VAT_RATE, SUPPORTED_CURRENCIES
-from src.schemas import ExtractedInvoice
+from src.schemas import ExtractedInvoice, signed_amount
 from src.validator import audit_summary
 
 APPROVED = {"APPROVED", "MANUALLY_APPROVED"}
@@ -53,12 +53,12 @@ def summary(rows, days):
             .astimezone(HARARE)
             .date()
         )
-        amount = Decimal(str(inv["vat_amount"]))
+        amount = Decimal(str(signed_amount(inv, "vat_amount")))
         if state in APPROVED:
             protected[currency] += amount
             if str(day) in trend:
                 trend[str(day)][currency] += amount
-        elif state == "FLAGGED" and day == today:
+        elif state == "FLAGGED":
             risk[currency] += amount
 
     total = len(rows) - counts["Rejected"]

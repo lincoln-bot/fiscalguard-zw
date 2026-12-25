@@ -107,6 +107,20 @@ export function Receipt({ item, open, run, refresh }: Props) {
         <p>
           <span className="mono">{item.invoice_date}</span> · {item.category}
         </p>
+        {item.supplier_vat_number && (
+          <p>
+            Supplier VAT number{" "}
+            <b className="mono">{item.supplier_vat_number}</b>
+          </p>
+        )}
+        {item.claim_amount && (
+          <p>
+            Draft claim{" "}
+            <b className="mono">
+              {item.currency} {money(Number(item.claim_amount))}
+            </b>
+          </p>
+        )}
         {item.vat_amount !== null && (
           <p>
             Receipt VAT{" "}
@@ -171,6 +185,7 @@ export function Receipt({ item, open, run, refresh }: Props) {
 
 const fields: [string, string, ("date" | "number")?][] = [
   ["supplier_name", "Supplier"],
+  ["supplier_vat_number", "Supplier VAT number"],
   ["supplier_tin", "Supplier TIN"],
   ["buyer_name", "Buyer"],
   ["buyer_tin", "Buyer TIN"],
@@ -229,6 +244,7 @@ function Review({
         JSON.stringify({
           revision: record.revision,
           edited: reject ? null : edited,
+          confirmed: !reject && form.has("confirmed"),
           edited_by: reviewer.trim(),
           reason: reason.trim(),
         }),
@@ -370,6 +386,13 @@ function Review({
         />
         Reject this receipt and remove it from the queue
       </label>
+      {!reject && inv.confidence_score < 0.85 && (
+        <label className="consent">
+          <input type="checkbox" name="confirmed" />I checked every field and
+          line item against the original. Clear the confidence warning if all
+          other checks pass.
+        </label>
+      )}
       <label>
         Reviewer name
         <input

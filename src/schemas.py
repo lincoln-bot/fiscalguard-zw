@@ -38,6 +38,7 @@ class ExtractedInvoice(StrictModel):
     supplier_name: str
     invoice_number: str
     invoice_date: str
+    supplier_vat_number: str | None = None
     supplier_tin: str | None = None
     device_id: str | None = None
     fiscal_day: Annotated[int, Field(ge=-(10**15), le=10**15)] | None = None
@@ -79,3 +80,8 @@ class ValidationResult(StrictModel):
     failure_reasons: list[str]
     math_check: Literal["VALID", "MIXED_VAT_VALID", "INVALID"] | None = None
     math_discrepancy: float = Field(ge=0)
+
+
+def signed_amount(inv: dict, key: str):
+    value = inv[key]
+    return -abs(value) if inv.get("document_type") == "CREDIT_NOTE" else value
