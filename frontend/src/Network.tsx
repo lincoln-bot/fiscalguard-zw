@@ -6,6 +6,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import type { OverviewProps } from "./Overview";
+import { starburst } from "./starburst";
 import core from "./core.svg";
 
 const nodes = [
@@ -66,6 +67,30 @@ function particles() {
   ));
 }
 const sky = particles();
+// Percentage positions keep the radii in CSS pixels as the cluster resizes.
+const coordinate = (offset: number) => 50 + (offset / 96) * 50 + "%";
+const bursts = nodes.map(({ x, y }) => (
+  <svg className="burst" aria-hidden="true">
+    {starburst(x + y).map(({ x, y, radius, opacity, delay }, i) => (
+      <g key={i}>
+        <line
+          x1="50%"
+          y1="50%"
+          x2={coordinate(x)}
+          y2={coordinate(y)}
+          vectorEffect="non-scaling-stroke"
+        />
+        <circle
+          cx={coordinate(x)}
+          cy={coordinate(y)}
+          r={radius}
+          fillOpacity={opacity}
+          style={{ animationDelay: delay + "s" }}
+        />
+      </g>
+    ))}
+  </svg>
+));
 
 function count(value: number | undefined, noun: string) {
   return value === undefined
@@ -96,7 +121,10 @@ export function Network({ data, open }: OverviewProps) {
               animationDuration: 4 + i * 0.5 + "s",
             }}
           >
-            <Icon />
+            {bursts[i]}
+            <span className="tile">
+              <Icon />
+            </span>
             <span className="tooltip" aria-hidden="true">
               {name}
             </span>
