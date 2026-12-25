@@ -81,7 +81,25 @@ export function Overview(props: OverviewProps) {
             Import TaRMS
           </button>
         </div>
-        <Summary data={data} />
+        <section className="hero-metrics" aria-label="VAT summary">
+          {(
+            [
+              ["Ready to claim", data?.ready_to_claim],
+              ["At risk", data?.at_risk],
+            ] as const
+          ).map(([label, amounts]) => (
+            <div key={label}>
+              <strong>USD {amounts ? money(amounts.USD) : "—"}</strong>
+              <span>
+                {label} · ZiG {amounts ? money(amounts.ZiG) : "—"}
+              </span>
+            </div>
+          ))}
+          <div>
+            <strong>{data?.counts["Needs review"] ?? "—"}</strong>
+            <span>Needs review</span>
+          </div>
+        </section>
       </div>
       <Network {...props} />
     </div>

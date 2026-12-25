@@ -407,15 +407,33 @@ h1 {
   gap: 15px;
 }
 .intro button {
-  min-height: clamp(50px, 3.85vw, 68px);
-  padding: 0 1.52em;
-  gap: 0.65em;
-  font-size: clamp(16px, 1.16vw, 21px);
-  border-radius: 10px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0 18px;
+  border-radius: 8px;
+  font-size: 14px;
 }
-.intro button svg {
-  width: 1.23em;
-  height: 1.23em;
+.intro button.primary {
+  font-weight: 600;
+  background: var(--lime);
+  color: var(--canvas);
+}
+.intro button:not(.primary) {
+  background: #141417;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+.hero-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px clamp(18px, 2.5vw, 48px);
+  color: #71717a;
+  font-size: 13px;
+}
+.hero-metrics strong {
+  display: block;
+  color: var(--text);
+  font: 700 22px/1.4 var(--mono);
 }
 .summary {
   display: flex;
@@ -430,13 +448,6 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-.intro .summary > div:first-child {
-  padding-left: 0;
-  border: 0;
-}
-.intro .summary > div:last-child {
-  padding-right: 0;
 }
 .summary h2 {
   font-weight: 500;
@@ -483,24 +494,15 @@ h1 {
   font-size: 0.94em;
 }
 
-/* Keep orbit geometry and the HTML controls on the same coordinate system. */
 .network {
   position: relative;
   aspect-ratio: 680/600;
   width: 100%;
   isolation: isolate;
-  container-type: inline-size;
-}
-.sky,
-.links {
-  position: absolute;
-  inset: 0;
-  overflow: visible;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
 }
 .sky {
+  position: absolute;
+  pointer-events: none;
   inset: -33.3333% auto auto -29.4118%;
   width: 158.8235%;
   height: 166.6667%;
@@ -510,8 +512,10 @@ h1 {
     transparent 98%
   );
 }
-.orbit {
-  animation: revolve 75s linear infinite;
+.sky i {
+  position: absolute;
+  aspect-ratio: 1;
+  border-radius: 50%;
 }
 .core {
   position: absolute;
@@ -527,50 +531,40 @@ h1 {
   transform: translate(-50%, -50%);
   width: max-content;
 }
+.anchor:is(:hover, :focus-within) {
+  z-index: 1;
+}
 .node,
 button.node:enabled:hover {
   display: block;
   padding: 0;
   border: 0;
   background: none;
-  min-height: 0;
-  border-radius: 0.9em;
-}
-.node {
-  font-size: clamp(12px, 2.34cqw, 18px);
+  border-radius: 12px;
 }
 .drift {
   position: relative;
-  animation: drift 8s ease-in-out infinite;
-  transition:
-    border-color 0.18s,
-    box-shadow 0.18s;
-  display: flex;
-  align-items: center;
-  gap: 0.7em;
-  padding: 0 1.15em;
-  color: var(--text);
-  white-space: nowrap;
-  min-height: 3.62em;
-  font-weight: 560;
-  letter-spacing: -0.018em;
-  border: 1px solid #ffffff30;
-  border-radius: 0.9em;
-  background: linear-gradient(160deg, #232422, #101112 80%);
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: #141417;
   box-shadow:
-    0 8px 24px #0008,
-    inset 0 1px 1px #ffffff0c,
-    0 0 0 4px #09090b60;
+    0 8px 24px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 #ffffff0c;
+  animation: drift ease-in-out infinite;
+  transition: border-color 0.18s;
 }
 .node svg.lucide {
   color: var(--lime);
-  width: 1.47em;
-  height: 1.47em;
-  stroke-width: 1.7;
+  width: 20px;
+  height: 20px;
 }
 .node:is(:hover, :focus-visible) .drift {
+  animation-play-state: paused;
   border-color: var(--lime);
-  box-shadow: 0 0 30px #d4f34a28;
 }
 .tooltip {
   position: absolute;
@@ -582,40 +576,28 @@ button.node:enabled:hover {
   pointer-events: none;
   background: #111114;
   border: 1px solid var(--edge);
-  border-radius: 7px;
-  color: var(--lime);
-  font: 500 0.8em var(--mono);
+  border-radius: 999px;
+  color: var(--text);
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
   padding: 6px 10px;
 }
 .node:is(:hover, :focus-visible) .tooltip {
   transform: translate(-50%, 0);
   opacity: 1;
 }
-.pulse {
-  filter: drop-shadow(0 0 5px #d4f34a);
-}
-@keyframes revolve {
-  to {
-    transform: rotate(360deg);
-  }
+.anchor:nth-last-child(2) .tooltip {
+  top: auto;
+  bottom: calc(100% + 9px);
 }
 @keyframes drift {
   0%,
   100% {
-    left: -4px;
-    top: 0;
-  }
-  25% {
-    left: 0;
-    top: -5px;
+    transform: translateY(-6px);
   }
   50% {
-    left: 4px;
-    top: 0;
-  }
-  75% {
-    left: 0;
-    top: 5px;
+    transform: translateY(6px);
   }
 }
 
@@ -1174,11 +1156,6 @@ dialog [role="status"] {
   .utilities {
     margin: 0 0 0 auto;
   }
-  .intro button {
-    padding: 0 1.1em;
-    min-height: 46px;
-    font-size: 15px;
-  }
   .intro .actions {
     gap: 10px;
   }
@@ -1204,12 +1181,6 @@ dialog [role="status"] {
   }
   .search {
     width: min(245px, 100%);
-  }
-  .node {
-    font-size: clamp(11px, 2.65cqw, 13px);
-  }
-  .drift {
-    padding-inline: 0.95em;
   }
   .table-wrap table {
     min-width: 880px;
@@ -1244,11 +1215,9 @@ dialog [role="status"] {
   .network {
     width: min(100%, 610px);
   }
-  .node {
-    font-size: clamp(11px, 2.7cqw, 15px);
-  }
-  .intro .summary {
-    text-align: left;
+  .intro .actions,
+  .hero-metrics {
+    justify-content: center;
   }
   .summary > div {
     padding-inline: 4vw;
@@ -1411,7 +1380,6 @@ dialog [role="status"] {
     gap: 9px;
     margin: 22px auto 30px;
   }
-  .intro button,
   .heading .actions button {
     font-size: clamp(12px, 3.6vw, 15px);
     padding-inline: 1em;
@@ -1481,22 +1449,17 @@ dialog [role="status"] {
   }
 }
 @media (max-width: 480px) {
-  .node {
-    font-size: clamp(10px, 2.95cqw, 12px);
-  }
-  .drift {
-    padding-inline: 0.8em;
-    min-height: 3.5em;
-    gap: 0.52em;
-  }
   .anchor:nth-last-child(1) {
     margin-left: 3%;
   }
   .anchor:nth-last-child(3) {
     margin-left: -1%;
   }
-  .tooltip {
-    font-size: 10px;
+}
+@media (max-width: 440px) {
+  .hero-metrics {
+    column-gap: 1.5vw;
+    letter-spacing: -0.02em;
   }
 }
 @media (max-width: 380px) {
