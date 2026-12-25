@@ -15,6 +15,7 @@ def test_demo_format():
     verify(info)
     for key, bad in [
         ("width", 1280),
+        ("height", 720),
         ("avg_frame_rate", "25/1"),
         ("codec_name", "vp9"),
         ("nb_frames", "700"),
