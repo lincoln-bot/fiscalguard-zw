@@ -13,7 +13,7 @@ import { Receipt } from "./Receipt";
 export type Panel =
   | "Import TaRMS"
   | "Export schedule"
-  | "Add receipts"
+  | "Add Receipts"
   | "Queue guide"
   | QueueItem;
 type Props = {
@@ -111,8 +111,9 @@ export function Dialog({ panel, period, close, refresh, open }: Props) {
         {panel === "Import TaRMS" && (
           <form onSubmit={schedule}>
             <p>
-              This replaces the schedule for <b>{period}</b>. Include supplier
-              TIN, VAT and either invoice number or receipt counter.
+              This replaces the schedule for <b className="mono">{period}</b>.
+              Include supplier TIN, VAT and either invoice number or receipt
+              counter.
             </p>
             <label>
               Single-sheet Excel workbook or CSV
@@ -121,14 +122,15 @@ export function Dialog({ panel, period, close, refresh, open }: Props) {
             <button className="primary">Import schedule</button>
           </form>
         )}
-        {panel === "Add receipts" && (
+        {panel === "Add Receipts" && (
           <Upload run={run} refresh={refresh} period={period} />
         )}
         {panel === "Export schedule" && (
           <>
             <p>
-              Download all rows for <b>{period}</b>, including unresolved items
-              and their next actions. Table filters do not affect the download.
+              Download all rows for <b className="mono">{period}</b>, including
+              unresolved items and their next actions. Table filters do not
+              affect the download.
             </p>
             <div className="actions">
               <button className="primary" onClick={() => download("xlsx")}>
@@ -267,7 +269,7 @@ function Upload({
         </label>
       )}
       {external && (
-        <label className="consent">
+        <label className="consent external">
           <input
             type="checkbox"
             required

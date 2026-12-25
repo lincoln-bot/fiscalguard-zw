@@ -397,3 +397,43 @@ def test_gemini_failure_reaches_scanner(client, monkeypatch):
         "Gemini API Error: 403 Project permission missing" in response.json()["detail"]
     )
     assert client.get("/api/ledger").json() == []
+
+
+def test_work_queue_uses_period_report(client):
+    row = run(client, "07-USD-vat-error.pdf")
+    period = row["period"]
+    queue = client.get("/api/work-queue?period=" + period).json()
+    report = client.get("/api/dashboard?period=" + period).json()
+    assert queue.pop("schedule_count") == 0
+    assert queue.pop("audit_count") == 0
+    assert queue == {key: report[key] for key in queue}
+    assert queue["counts"]["Needs review"] == 1
+    assert queue["needs_review"]["USD"] == 15.55
+    assert client.get("/api/work-queue?period=2026-01").json()["rate"] == 0.155
+    assert client.get("/api/work-queue?period=2026-14").status_code == 422
+
+
+def test_audit_log_is_read_only_and_scoped_to_workspace_and_receipt_period(client):
+    row = run(client, "09-USD-missing-device.pdf")
+    url = "/api/audit-log?period=" + row["period"]
+    path = f"/api/exceptions/{row['id']}/resolve"
+    review = {"edited_by": "Rudo", "reason": "Checked original", "revision": 0}
+    original = row["extracted"]["supplier_name"]
+    edited = dict(row["extracted"], supplier_name="Corrected name")
+    assert client.post(path, json={**review, "edited": edited}).status_code == 200
+    assert client.post(path, json={**review, "revision": 1, "edited": None}).is_success
+    response = client.get(url)
+    assert response.headers["cache-control"] == "no-store"
+    queue = client.get("/api/work-queue?period=" + row["period"])
+    assert queue.json()["audit_count"] == 2
+    assert "Rudo" not in queue.text
+    rejection, change = response.json()
+    assert rejection["new_value"] == "REJECTED"
+    assert change["invoice_id"] == row["id"]
+    assert change["edited_by"] == "Rudo"
+    assert change["reason"] == "Checked original"
+    assert change["field_name"] == "supplier_name"
+    assert (change["old_value"], change["new_value"]) == (original, "Corrected name")
+    assert client.get(url, headers={"X-Workspace": str(uuid.uuid4())}).json() == []
+    assert client.get("/api/audit-log?period=2022-01").json() == []
+    assert client.post(url).status_code == 405

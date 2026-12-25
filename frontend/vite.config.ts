@@ -15,8 +15,8 @@ export default defineConfig({
         start_url: "/",
         scope: "/",
         display: "minimal-ui",
-        theme_color: "#0F172A",
-        background_color: "#F4F5F7",
+        theme_color: "#09090B",
+        background_color: "#09090B",
         orientation: "portrait-primary",
         icons: [
           {
@@ -34,7 +34,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ["**/*.{js,css,html,woff2,png}"],
+        globPatterns: ["**/*.{js,css,html,woff2,png,svg}"],
         navigateFallbackDenylist: [/^\/api(?:\/|$)/],
       },
     }),

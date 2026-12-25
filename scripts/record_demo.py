@@ -77,6 +77,7 @@ def walkthrough(page):
         if not result.ok:
             raise RuntimeError(result.text())
     page.reload()
+    page.locator("nav").get_by_role("link", name="Work Queue", exact=True).click()
     page.get_by_label("VAT period", exact=True).select_option("2025-10")
     page.get_by_text("Missing device ID", exact=True).wait_for()
     origin = time.monotonic()

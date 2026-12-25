@@ -105,12 +105,12 @@ export function Receipt({ item, open, run, refresh }: Props) {
       <div>
         <h3>{item.supplier_name || item.supplier_tin || "Unknown supplier"}</h3>
         <p>
-          {item.invoice_date} · {item.category}
+          <span className="mono">{item.invoice_date}</span> · {item.category}
         </p>
         {item.vat_amount !== null && (
           <p>
             Receipt VAT{" "}
-            <b>
+            <b className="mono">
               {item.currency} {money(item.vat_amount)}
             </b>
           </p>
@@ -118,7 +118,7 @@ export function Receipt({ item, open, run, refresh }: Props) {
         {item.tarms_vat !== null && (
           <p>
             TaRMS VAT{" "}
-            <b>
+            <b className="mono">
               {item.tarms_currency || item.currency}{" "}
               {money(Number(item.tarms_vat))}
             </b>
@@ -374,6 +374,7 @@ function Review({
         Reviewer name
         <input
           required
+          name="edited_by"
           value={reviewer}
           onChange={(e) => setReviewer(e.target.value)}
         />
@@ -382,6 +383,7 @@ function Review({
         Reason
         <textarea
           required
+          name="reason"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
         />

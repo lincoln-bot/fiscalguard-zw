@@ -195,6 +195,62 @@ def dashboard(
     return summary([invoice(row) for row in store.rows()], days)
 
 
+def period_audit(store, period, *, count_only=False):
+    # Use the receipt's current VAT period, including rejected receipts and
+    # the same intake-month fallback as the queue for undated documents.
+    def receipt_period(day, created):
+        return tarms.receipt_period(
+            {"extracted": {"invoice_date": day}, "created_at": created}
+        )
+
+    source = """
+        FROM audit_log AS a JOIN invoices AS i ON i.id = a.invoice_id
+        WHERE i.workspace = ?
+          AND receipt_period(json_extract(i.extracted, '$.invoice_date'), i.created_at) = ?
+    """
+    with store.connect() as db:
+        db.create_function("receipt_period", 2, receipt_period, deterministic=True)
+        args = (store.workspace, period)
+        if count_only:
+            return db.execute("SELECT COUNT(*) " + source, args).fetchone()[0]
+        rows = db.execute(
+            """SELECT a.rowid AS id, a.invoice_id, a.timestamp, a.edited_by, a.reason,
+                      a.field_name, a.old_value, a.new_value, i.filename,
+                      json_extract(i.extracted, '$.invoice_number') AS invoice_number
+            """ + source + " ORDER BY a.rowid DESC",
+            args,
+        )
+        return [dict(row) for row in rows]
+
+
+@api.get("/work-queue")
+def work_queue(
+    store: Store, response: Response, period: str | None = Depends(selected_period)
+):
+    period = period or tarms.current_period()
+    schedule = tarms.schedule_for(store, period)
+    report = period_report(store, period, schedule)
+    # Keep extracted documents and field-level audit data out of the overview.
+    keys = (
+        "period", "rate", "total", "counts", "schedule_imported", "items",
+        "ready_to_claim", "at_risk", "needs_review",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        **{k: report[k] for k in keys},
+        "schedule_count": len(schedule),
+        "audit_count": period_audit(store, period, count_only=True),
+    }
+
+
+@api.get("/audit-log")
+def audit_log(store: Store, period: str | None = Depends(selected_period)):
+    return JSONResponse(
+        period_audit(store, period or tarms.current_period()),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @api.get("/ledger")
 def entries(store: Store):
     return [invoice(row) for row in store.rows()]

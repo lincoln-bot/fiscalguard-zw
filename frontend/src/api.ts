@@ -46,6 +46,10 @@ export type QueueItem = {
   next_action: string;
 };
 export type Dashboard = {
+  rate: number;
+  total: number;
+  schedule_count: number;
+  audit_count: number;
   period: string;
   schedule_imported: boolean;
   counts: Record<string, number>;
@@ -157,3 +161,16 @@ export const money = (n: number) =>
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+
+export type AuditEntry = {
+  id: number;
+  invoice_id: number;
+  invoice_number: string;
+  filename: string;
+  timestamp: string;
+  edited_by: string;
+  reason: string;
+  field_name: string;
+  old_value: string | null;
+  new_value: string | null;
+};
