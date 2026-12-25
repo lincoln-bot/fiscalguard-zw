@@ -1532,8 +1532,7 @@ dialog [role="status"] {
     transition: none !important;
   }
 }
-.access-bar,
-.access-bar > span,
+.visitor,
 .unlock small,
 .key-input,
 .emblem {
@@ -1543,21 +1542,45 @@ dialog [role="status"] {
   color: var(--muted);
   font-size: 13px;
 }
-.access-bar {
-  height: 80px;
-  justify-content: space-between;
+.visitor {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding-block: 5px 10px;
 }
-.access-bar .brand {
-  color: var(--text);
+.visitor span {
+  background: #ffffff08;
+  border-radius: 20px;
+  padding: 5px 9px;
 }
-.access {
-  max-width: 1280px;
-  margin: auto;
-  width: 100%;
-  padding-block: 48px;
+.visitor button {
+  font-size: inherit;
+  min-height: 32px;
+  padding: 0 9px;
 }
-.access .intro h1 {
-  font-size: clamp(48px, 6vw, 90px);
+.visitor button:first-child {
+  margin-right: auto;
+}
+@media (max-width: 460px) {
+  .visitor {
+    font-size: 11px;
+    gap: 3px;
+  }
+  .visitor button,
+  .visitor span {
+    padding-inline: 4px;
+  }
+}
+.access-modal {
+  padding: 0;
+  width: min(94vw, 438px);
+  border: none;
+  background: transparent;
+}
+.unlock .dismiss {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  z-index: 1;
 }
 .unlock {
   position: relative;
@@ -1638,7 +1661,7 @@ dialog [role="status"] {
   background: none;
   padding: 0 9px;
 }
-.unlock > button {
+.unlock > button:not(.dismiss) {
   width: 100%;
   margin-top: 18px;
   height: 49px;
@@ -1664,23 +1687,6 @@ dialog [role="status"] {
   opacity: 1;
 }
 @media (max-width: 850px) {
-  .access {
-    padding-block: 24px;
-    gap: 26px;
-  }
-  .access-bar {
-    height: 64px;
-  }
-  .access .intro h1 {
-    font-size: clamp(32px, 8vw, 50px);
-    margin: 12px auto;
-  }
-  .access br {
-    display: none;
-  }
-  .access .intro > p {
-    display: none;
-  }
   .unlock {
     padding: 24px;
   }

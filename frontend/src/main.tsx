@@ -16,9 +16,9 @@ import {
 import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "./style.css";
-import { Access } from "./Access";
+import { Access, Admin } from "./Access";
 import mark from "./icon.svg";
-import { json, type AuditEntry, type Dashboard } from "./api";
+import { json, setKey, type AuditEntry, type Dashboard } from "./api";
 import { InstallApp } from "./InstallApp";
 import { Dialog, type Panel } from "./Dialog";
 import { Overview } from "./Overview";
@@ -195,7 +195,37 @@ function App() {
   const [page, setPage] = useState(currentPage);
   const [jump, setJump] = useState(false);
   const [notice, setNotice] = useState("");
-  const [panel, setPanel] = useState<Panel>();
+  const [panel, showPanel] = useState<Panel>();
+  const [unlocked, setUnlocked] = useState(false);
+  const [login, setLogin] = useState(false);
+  const pending = useRef<Panel | undefined>(undefined);
+  function prompt() {
+    setLogin(true);
+  }
+  function setPanel(target: Panel) {
+    if (
+      !unlocked &&
+      typeof target === "string" &&
+      target !== "Queue guide" &&
+      target !== "Sample invoices"
+    ) {
+      pending.current = target;
+      prompt();
+    } else showPanel(target);
+  }
+  function lock() {
+    setKey("");
+    setUnlocked(false);
+    showPanel(undefined);
+  }
+  useEffect(() => {
+    function expired() {
+      lock();
+      setLogin(true);
+    }
+    window.addEventListener("lock", expired);
+    return () => window.removeEventListener("lock", expired);
+  }, []);
   const [version, reload] = useState(0);
   const { data, error } = useReport<Dashboard>(
     "work-queue?period=" + period,
@@ -205,7 +235,7 @@ function App() {
     page === "audit" ? "audit-log?period=" + period : null,
     version,
   );
-  const close = () => setPanel(undefined);
+  const close = () => showPanel(undefined);
   useEffect(() => {
     function navigate() {
       setNotice("");
@@ -215,7 +245,7 @@ function App() {
     function key(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (!panel) setJump((v) => !v);
+        if (!panel && !login) setJump((v) => !v);
       }
     }
     window.addEventListener("hashchange", navigate);
@@ -224,7 +254,7 @@ function App() {
       window.removeEventListener("hashchange", navigate);
       window.removeEventListener("keydown", key);
     };
-  }, [panel]);
+  }, [panel, login]);
   function refresh(month = period, message = "") {
     close();
     setNotice(message);
@@ -249,147 +279,172 @@ function App() {
   const active = page === "exceptions" ? "queue" : page;
   const problem = page === "audit" ? audit.error : error;
   return (
-    <MotionConfig reducedMotion="user">
-      <header>
-        <div className="shell bar">
-          <a href="#overview" className="brand">
-            <img src={mark} alt="" />
-            FiscalGuard <span>ZW</span>
-          </a>
-          <div className="utilities">
-            <button
-              className="trigger"
-              aria-label="Quick jump"
-              onClick={() => setJump(true)}
-            >
-              <Search />
-              <span>Search</span>
-              <kbd>⌘ K</kbd>
-            </button>
-            <Period value={period} change={refresh} />
-          </div>
-          <nav aria-label="Workspace">
-            {tabs.map((key) => (
-              <a
-                key={key}
-                aria-current={active === key ? "page" : undefined}
-                href={"#" + key}
+    <Admin.Provider value={{ unlocked, prompt }}>
+      <MotionConfig reducedMotion="user">
+        <header>
+          <div className="shell bar">
+            <a href="#overview" className="brand">
+              <img src={mark} alt="" />
+              FiscalGuard <span>ZW</span>
+            </a>
+            <div className="utilities">
+              <button
+                className="trigger"
+                aria-label="Quick jump"
+                onClick={() => setJump(true)}
               >
-                {pages[key]}
-              </a>
-            ))}
-          </nav>
-          <button className="primary" onClick={() => setPanel("Add Receipts")}>
-            <Plus />
-            Add Receipts
-          </button>
-        </div>
-      </header>
-      <main className="shell">
-        {notice && (
-          <div className="notice" role="status">
-            {notice}
-            <button aria-label="Dismiss" onClick={() => setNotice("")}>
-              <X />
-            </button>
-          </div>
-        )}
-        {problem && (
-          <div role="alert">
-            {problem}
-            <button onClick={() => refresh()}>Retry</button>
-          </div>
-        )}
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={page}
-            className="screen"
-            initial={{ opacity: 0, y: 7 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -5 }}
-            transition={{ duration: 0.17 }}
-          >
-            {page === "overview" ? (
-              <Overview data={data} open={setPanel} />
-            ) : (
-              <section className="workspace">
-                <div className="heading">
-                  <h1>{pages[page]}</h1>
-                  {page !== "audit" && (
-                    <div className="actions">
-                      <button
-                        className={page === "tarms" ? "primary" : ""}
-                        onClick={() => setPanel("Import TaRMS")}
-                      >
-                        <FileSpreadsheet />
-                        Import TaRMS
-                      </button>
-                      <button
-                        disabled={!data?.items.length}
-                        onClick={() => setPanel("Export schedule")}
-                      >
-                        <Download />
-                        Export schedule
-                      </button>
-                    </div>
-                  )}
-                </div>
-                {page === "audit"
-                  ? audit.data && (
-                      <AuditLog entries={audit.data} period={period} />
-                    )
-                  : data && <Queue data={data} open={setPanel} page={page} />}
-                {!problem && !(page === "audit" ? audit.data : data) && (
-                  <p role="status">Loading {pages[page]}…</p>
-                )}
-              </section>
-            )}
-          </motion.div>
-        </AnimatePresence>
-      </main>
-      <footer>
-        <div className="shell">
-          <div className="connection">
-            <i className={error ? "offline" : data ? "online" : ""} />
-            {error
-              ? "Connection failed"
-              : data
-                ? "Workspace connected"
-                : "Connecting…"}
+                <Search />
+                <span>Search</span>
+                <kbd>⌘ K</kbd>
+              </button>
+              <Period value={period} change={refresh} />
+            </div>
+            <nav aria-label="Workspace">
+              {tabs.map((key) => (
+                <a
+                  key={key}
+                  aria-current={active === key ? "page" : undefined}
+                  href={"#" + key}
+                >
+                  {pages[key]}
+                </a>
+              ))}
+            </nav>
             <button
-              aria-label="Refresh workspace"
-              title="Refresh workspace"
-              onClick={() => refresh()}
+              className="primary"
+              onClick={() => setPanel("Add Receipts")}
             >
-              <RefreshCw />
+              <Plus />
+              Add Receipts
             </button>
           </div>
-          <InstallApp />
-          <button onClick={() => window.dispatchEvent(new Event("lock"))}>
-            Sign out
-          </button>
-          <button onClick={() => setPanel("Queue guide")}>
-            <CircleHelp />
-            Queue guide
-          </button>
-        </div>
-      </footer>
-      {jump && <Jump close={() => setJump(false)} choose={choose} />}
-      {panel && (
-        <Dialog
-          key={typeof panel === "string" ? panel : "detail"}
-          panel={panel}
-          period={period}
-          open={setPanel}
-          close={close}
-          refresh={refresh}
-        />
-      )}
-    </MotionConfig>
+          <div className="shell visitor">
+            <button onClick={() => setPanel("Sample invoices")}>
+              Sample invoices
+            </button>
+            {unlocked ? (
+              <button onClick={lock}>Sign out</button>
+            ) : (
+              <>
+                <span>Read-Only Preview</span>
+                <button onClick={prompt}>Admin Unlock</button>
+              </>
+            )}
+          </div>
+        </header>
+        <main className="shell">
+          {notice && (
+            <div className="notice" role="status">
+              {notice}
+              <button aria-label="Dismiss" onClick={() => setNotice("")}>
+                <X />
+              </button>
+            </div>
+          )}
+          {problem && (
+            <div role="alert">
+              {problem}
+              <button onClick={() => refresh()}>Retry</button>
+            </div>
+          )}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={page}
+              className="screen"
+              initial={{ opacity: 0, y: 7 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -5 }}
+              transition={{ duration: 0.17 }}
+            >
+              {page === "overview" ? (
+                <Overview data={data} open={setPanel} />
+              ) : (
+                <section className="workspace">
+                  <div className="heading">
+                    <h1>{pages[page]}</h1>
+                    {page !== "audit" && (
+                      <div className="actions">
+                        <button
+                          className={page === "tarms" ? "primary" : ""}
+                          onClick={() => setPanel("Import TaRMS")}
+                        >
+                          <FileSpreadsheet />
+                          Import TaRMS
+                        </button>
+                        <button
+                          disabled={!data?.items.length}
+                          onClick={() => setPanel("Export schedule")}
+                        >
+                          <Download />
+                          Export schedule
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {page === "audit"
+                    ? audit.data && (
+                        <AuditLog entries={audit.data} period={period} />
+                      )
+                    : data && <Queue data={data} open={setPanel} page={page} />}
+                  {!problem && !(page === "audit" ? audit.data : data) && (
+                    <p role="status">Loading {pages[page]}…</p>
+                  )}
+                </section>
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </main>
+        <footer>
+          <div className="shell">
+            <div className="connection">
+              <i className={error ? "offline" : data ? "online" : ""} />
+              {error
+                ? "Connection failed"
+                : data
+                  ? "Workspace connected"
+                  : "Connecting…"}
+              <button
+                aria-label="Refresh workspace"
+                title="Refresh workspace"
+                onClick={() => refresh()}
+              >
+                <RefreshCw />
+              </button>
+            </div>
+            <InstallApp />
+            <button onClick={() => setPanel("Queue guide")}>
+              <CircleHelp />
+              Queue guide
+            </button>
+          </div>
+        </footer>
+        {jump && <Jump close={() => setJump(false)} choose={choose} />}
+        {panel && (
+          <Dialog
+            key={typeof panel === "string" ? panel : "detail"}
+            panel={panel}
+            period={period}
+            open={setPanel}
+            close={close}
+            refresh={refresh}
+          />
+        )}
+        {login && (
+          <Access
+            close={() => {
+              pending.current = undefined;
+              setLogin(false);
+            }}
+            unlock={() => {
+              setUnlocked(true);
+              setLogin(false);
+              if (pending.current) showPanel(pending.current);
+              pending.current = undefined;
+            }}
+          />
+        )}
+      </MotionConfig>
+    </Admin.Provider>
   );
 }
-createRoot(document.getElementById("root")!).render(
-  <Access>
-    <App />
-  </Access>,
-);
+createRoot(document.getElementById("root")!).render(<App />);

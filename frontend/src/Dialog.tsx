@@ -8,9 +8,38 @@ import {
   type QueueItem,
   type SavedRun,
 } from "./api";
-import { Receipt } from "./Receipt";
+import { Receipt, Preview } from "./Receipt";
+
+function Samples() {
+  const [names, setNames] = useState<string[]>([]);
+  const [name, select] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    json<string[]>("samples")
+      .then((list) => {
+        setNames(list);
+        select(list[0] || "");
+      })
+      .catch((e) => setError(e.message));
+  }, []);
+  if (error) return <p role="alert">{error}</p>;
+  return (
+    <>
+      <label>
+        Sample invoice
+        <select value={name} onChange={(e) => select(e.target.value)}>
+          {names.map((n) => (
+            <option key={n}>{n}</option>
+          ))}
+        </select>
+      </label>
+      {name && <Preview key={name} id={"sample/" + encodeURIComponent(name)} />}
+    </>
+  );
+}
 
 export type Panel =
+  | "Sample invoices"
   | "Compare records"
   | "Import TaRMS"
   | "Export schedule"
@@ -105,6 +134,7 @@ export function Dialog({ panel, period, close, refresh, open }: Props) {
         </button>
       </div>
       <fieldset disabled={busy}>
+        {panel === "Sample invoices" && <Samples />}
         {panel === "Queue guide" && (
           <>
             <p>

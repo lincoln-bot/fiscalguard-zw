@@ -46,8 +46,10 @@ def authenticate(
         HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
     ],
 ):
-    secret = os.getenv("APP_ADMIN_SECRET")
-    if not secret or len(secret.strip()) < 24 or len(set(secret.strip())) < 2:
+    secret = os.getenv("APP_ADMIN_SECRET") or os.getenv("ADMIN_SECRET")
+    if not secret:
+        raise HTTPException(503, "Admin access is unavailable. Set APP_ADMIN_SECRET or ADMIN_SECRET.")
+    if len(secret.strip()) < 24 or len(set(secret.strip())) < 2:
         raise HTTPException(503, "Administrator authentication is misconfigured.")
     token = credentials.credentials if credentials else ""
     if not hmac.compare_digest(token.encode(), secret.encode()):
@@ -59,6 +61,7 @@ def authenticate(
 
 
 api = APIRouter(prefix="/api", dependencies=[Depends(authenticate)])
+public = APIRouter(prefix="/api")
 app = FastAPI(title="FiscalGuard ZW")
 app.add_middleware(
     CORSMiddleware,
@@ -117,6 +120,12 @@ def workspace_store(x_workspace: Workspace):
 WorkspaceStore = Annotated[Ledger, Depends(workspace_store)]
 
 
+@public.get("/samples")
+def samples():
+    return list(SAMPLE_FILES)
+
+
+@api.post("/auth/login")
 @api.get("/session")
 def session(store: WorkspaceStore, response: Response):
     response.headers["Cache-Control"] = "no-store"
@@ -221,9 +230,9 @@ def period_report(store, period, schedule=None):
     }
 
 
-@api.get("/dashboard")
+@public.get("/dashboard")
 def dashboard(
-    store: Store,
+    store: WorkspaceStore,
     days: int = Query(30, ge=1, le=90),
     period: str | None = Depends(selected_period),
 ):
@@ -262,9 +271,9 @@ def period_audit(store, period, *, count_only=False):
         return [dict(row) for row in rows]
 
 
-@api.get("/work-queue")
+@public.get("/work-queue")
 def work_queue(
-    store: Store, response: Response, period: str | None = Depends(selected_period)
+    store: WorkspaceStore, response: Response, period: str | None = Depends(selected_period)
 ):
     period = period or tarms.current_period()
     schedule = tarms.schedule_for(store, period)
@@ -289,16 +298,16 @@ def work_queue(
     }
 
 
-@api.get("/audit-log")
-def audit_log(store: Store, period: str | None = Depends(selected_period)):
+@public.get("/audit-log")
+def audit_log(store: WorkspaceStore, period: str | None = Depends(selected_period)):
     return JSONResponse(
         period_audit(store, period or tarms.current_period()),
         headers={"Cache-Control": "no-store"},
     )
 
 
-@api.get("/ledger")
-def entries(store: Store):
+@public.get("/ledger")
+def entries(store: WorkspaceStore):
     return [invoice(row) for row in store.rows()]
 
 
@@ -381,19 +390,19 @@ def uploaded_preview(file: UploadFile):
     return preview(read_file(file))
 
 
-@api.get("/preview/sample/{name}")
+@public.get("/preview/sample/{name}")
 def sample_preview(name: str):
     return preview(sample_bytes(name))
 
 
-@api.get("/preview/{id}")
-def original(store: Store, id: int):
+@public.get("/preview/{id}")
+def original(store: WorkspaceStore, id: int):
     lookup(store, id)
     return preview(store.source(id))
 
 
-@api.get("/exceptions")
-def exceptions(store: Store):
+@public.get("/exceptions")
+def exceptions(store: WorkspaceStore):
     return [invoice(row) for row in store.rows() if row["state"] == "FLAGGED"]
 
 
@@ -469,8 +478,8 @@ def export(store: Store, samples: bool = False):
     )
 
 
-@api.get("/ledger/{id}")
-def receipt(store: Store, id: int):
+@public.get("/ledger/{id}")
+def receipt(store: WorkspaceStore, id: int):
     return lookup(store, id)
 
 
@@ -569,3 +578,4 @@ def export_tarms(
 
 
 app.include_router(api)
+app.include_router(public)

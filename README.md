@@ -184,7 +184,7 @@ cd frontend
 npm install && npm run dev
 ```
 
-Open [the app](http://localhost:5173) and enter the value after `APP_ADMIN_SECRET=` in the root `.env`. The key stays in browser memory until refresh or sign-out. Confirm the organisation’s ten-digit buyer TIN once per workspace. Keep the same browser profile and site storage to return to it. See [Swagger UI](http://127.0.0.1:8100/docs) for the API. Run `npm run build` in `frontend/` to type-check and generate the PWA.
+Open [the app](http://localhost:5173) to browse the read-only workspace and sample invoices. Select **Admin Unlock** for writes and exports and enter the value after `APP_ADMIN_SECRET=` in the root `.env`. The key stays in browser memory until refresh or sign-out. Confirm the organisation’s ten-digit buyer TIN once per workspace. Keep the same browser profile and site storage to return to it. See [Swagger UI](http://127.0.0.1:8100/docs) for the API. Run `npm run build` in `frontend/` to type-check and generate the PWA.
 
 ## Configuration and provider fallback
 
@@ -192,7 +192,7 @@ Supply backend values in the server environment. FastAPI also loads the root `.e
 
 | Variable | Where | Purpose |
 | --- | --- | --- |
-| `APP_ADMIN_SECRET` | FastAPI | Required random bearer secret of at least 24 characters. Rotate by replacing it and restarting the API |
+| `APP_ADMIN_SECRET` | FastAPI | Required for writes and exports (fallback `ADMIN_SECRET`). Random bearer secret of at least 24 characters. Rotate by replacing it and restarting the API |
 | `OPENAI_API_KEY` | FastAPI | Credential for the selected OpenAI-compatible service |
 | `OPENAI_BASE_URL` | FastAPI | Service endpoint, e.g. `https://api.groq.com/openai/v1`. Omit for native OpenAI |
 | `OPENAI_MODEL` | FastAPI | First model to try on that endpoint |

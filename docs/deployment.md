@@ -11,7 +11,7 @@ Use fictional data. Free availability depends on plan eligibility. Vercel Hobby 
 
 ## Storage and access
 
-The default `fiscalguard.db` stores original documents and history unencrypted. The React client keeps a random workspace key in browser local storage. Clearing it loses access while records may remain on disk. Access requires both this workspace ID and the shared admin secret. For private self-hosting set `FISCALGUARD_DB` to a writable persistent path. The login form sends the secret as a bearer token. Use HTTPS. Never put the secret in Vite or Git.
+The default `fiscalguard.db` stores original documents and history unencrypted. The React client keeps a random workspace key in browser local storage. Clearing it loses access while records may remain on disk. Anyone with the workspace ID can read receipts, original images and audit history. Writes and sensitive downloads also require the shared admin secret. For private self-hosting set `FISCALGUARD_DB` to a writable persistent path. The login form sends the secret as a bearer token. Use HTTPS. Never put the secret in Vite or Git.
 
 Use fictional data on public demos. Before processing sensitive documents, enforce authentication and user permissions upstream, restrict storage access, establish retention, encryption and backups, control provider access and verify local tax settings and export mappings with the responsible accountant.
 

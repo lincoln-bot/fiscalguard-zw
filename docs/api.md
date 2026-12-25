@@ -4,7 +4,7 @@
 
 Send a private UUID v4 in `X-Workspace` and reuse it across requests. The browser stores this value locally. Health, upload preview and sample preview work without a workspace ID.
 
-Set `APP_ADMIN_SECRET` on the server and send `Authorization: Bearer <secret>` on every `/api` request, including previews. The health check remains public. The API refuses access if the secret is missing or misconfigured. Keep the secret on a trusted server and out of frontend builds.
+Workspace reads are public to anyone with the workspace ID. Sample listings (`GET /api/samples`) and sample previews also work without an ID. Send `Authorization: Bearer <secret>` for all POST requests, session checks, ledger and TaRMS exports and claims drafts. Use `POST /api/auth/login` with the workspace header to verify access and check buyer setup. Protected operations return 503 if the server secret (`APP_ADMIN_SECRET`, fallback `ADMIN_SECRET`) is missing or misconfigured. Keep it out of frontend builds.
 
 ## Run an audit without a provider key
 

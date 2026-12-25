@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { Admin } from "./Access";
+import { useContext, useEffect, useState, type FormEvent } from "react";
 import {
   json,
   money,
@@ -17,7 +18,7 @@ type Props = {
   open: (panel: Panel) => void;
 };
 
-function Preview({ id }: { id: number }) {
+export function Preview({ id }: { id: number | string }) {
   const [src, setSrc] = useState("");
   useEffect(() => {
     let active = true,
@@ -217,8 +218,10 @@ function Review({
   const [reject, setReject] = useState(false);
   const [reviewer, setReviewer] = useState("");
   const [reason, setReason] = useState("");
+  const { unlocked, prompt } = useContext(Admin);
   function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (!unlocked) return prompt();
     if (!reviewer.trim() || !reason.trim()) return;
     const form = new FormData(e.currentTarget);
     const edited: Invoice = { ...inv };
@@ -412,7 +415,9 @@ function Review({
         />
       </label>
       <button
-        disabled={!reviewer.trim() || !reason.trim()}
+        type={unlocked ? "submit" : "button"}
+        onClick={unlocked ? undefined : prompt}
+        disabled={unlocked && (!reviewer.trim() || !reason.trim())}
         className={reject ? "danger" : "primary"}
       >
         {reject ? "Reject receipt" : "Save & revalidate"}

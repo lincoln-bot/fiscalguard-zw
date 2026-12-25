@@ -85,7 +85,7 @@ async function send<T>(
           method: body === undefined ? "GET" : "POST",
           headers: {
             "X-Workspace": workspace,
-            Authorization: "Bearer " + key,
+            ...(key ? { Authorization: "Bearer " + key } : {}),
             ...(typeof body === "string"
               ? { "Content-Type": "application/json" }
               : {}),
@@ -95,6 +95,7 @@ async function send<T>(
         },
       );
       if (
+        path !== "auth/login" &&
         response.status === 401 &&
         response.headers.has("WWW-Authenticate") &&
         key === adminKey

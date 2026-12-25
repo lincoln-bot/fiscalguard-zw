@@ -441,7 +441,7 @@ def test_audit_log_is_read_only_and_scoped_to_workspace_and_receipt_period(clien
     assert change["field_name"] == "supplier_name"
     assert (change["old_value"], change["new_value"]) == (original, "Corrected name")
     assert (
-        client.get(url, headers={"X-Workspace": str(uuid.uuid4())}).status_code == 409
+        client.get(url, headers={"X-Workspace": str(uuid.uuid4())}).json() == []
     )
     assert client.get("/api/audit-log?period=2022-01").json() == []
     assert client.post(url).status_code == 405
