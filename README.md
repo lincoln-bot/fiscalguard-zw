@@ -1,5 +1,10 @@
 # 🛡️ FiscalGuard ZW
 
+## Phase 0 audit
+
+[Findings, source checks and reproduction steps](docs/phase-0.md). Use synthetic data only. Anonymous workspace reads and local approval with missing VAT are reproducible. Run `pytest -q tests/test_phase0.py --runxfail` to show the known failures.
+
+
 **FiscalGuard ZW helps Zimbabwean finance teams reconcile supplier receipts against a monthly TaRMS input tax schedule.** The Accountant Work Queue separates USD and ZiG, highlights missing fiscal details and shows the next action for each invoice.
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB)
