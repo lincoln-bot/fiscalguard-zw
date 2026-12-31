@@ -2,7 +2,6 @@
 
 import calendar
 import csv
-import hmac
 import io
 import logging
 import os
@@ -19,55 +18,82 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.dashboard import APPROVED, SAMPLE_FILES, invoice, summary
 from src import records, tarms
 from src.config import SUPPORTED_CURRENCIES, vat_rate
 from src.errors import AuditConflict, InvalidDocument, VisionError
-from src.workflow import guidance
 from src.extractor import render_document
 from src.ingest import Ledger
+from src.manage import erase
 from src.scanning import pack_photos
 from src.schemas import ExtractedInvoice, signed_amount
+from src.security import RateLimit, authorize
+from src.workflow import guidance
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 logger = logging.getLogger(__name__)
 
 
-def authenticate(
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
-    ],
-):
-    secret = os.getenv("APP_ADMIN_SECRET") or os.getenv("ADMIN_SECRET")
-    if not secret:
-        raise HTTPException(503, "Admin access is unavailable. Set APP_ADMIN_SECRET or ADMIN_SECRET.")
-    if len(secret.strip()) < 24 or len(set(secret.strip())) < 2:
-        raise HTTPException(503, "Administrator authentication is misconfigured.")
-    token = credentials.credentials if credentials else ""
-    if not hmac.compare_digest(token.encode(), secret.encode()):
-        raise HTTPException(
-            401,
-            "Incorrect admin secret. Check the key and try again.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-
-api = APIRouter(prefix="/api", dependencies=[Depends(authenticate)])
+api = APIRouter(prefix="/api")
 public = APIRouter(prefix="/api")
 app = FastAPI(title="FiscalGuard ZW")
+limits = RateLimit()
+
+
+@app.middleware("http")
+async def protect(request: Request, call_next):
+    path = request.url.path
+    if request.method == "OPTIONS" or not path.startswith("/api/"):
+        return await call_next(request)
+    ip = request.client.host if request.client else "unknown"
+    login = path == "/api/auth/login"
+    if not limits.allowed((ip, login), 20 if login else 240):
+        return JSONResponse(
+            {"detail": "Too many requests. Retry in a minute."},
+            429,
+            headers={"Retry-After": "60"},
+        )
+    if (
+        request.headers.get("transfer-encoding")
+        or request.method == "POST"
+        and "content-length" not in request.headers
+    ):
+        return JSONResponse({"detail": "Send a known content length."}, 411)
+    length = request.headers.get("content-length", "0")
+    if not length.isdecimal() or len(length) > 10 or int(length) > 13 * 1024**2:
+        return JSONResponse({"detail": "Request exceeds upload limit."}, 413)
+    if not (
+        request.method == "GET"
+        and (path == "/api/samples" or path.startswith("/api/preview/sample/"))
+    ):
+        try:
+            request.state.person = authorize(request)
+        except HTTPException as exc:
+            return JSONResponse(
+                {"detail": exc.detail}, exc.status_code, headers=exc.headers
+            )
+    try:
+        response = await call_next(request)
+    except Exception as exc:  # noqa: BLE001 - do not propagate receipt content to server logs
+        return await unexpected_error(request, exc)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=os.getenv("FISCALGUARD_ORIGINS", "*").split(","),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -95,7 +121,6 @@ async def unexpected_error(request, exc):
             "detail": "The audit service encountered an error. Refresh the workspace and try again."
         },
         status_code=500,
-        headers={"Access-Control-Allow-Origin": "*"},
     )
 
 
@@ -113,10 +138,12 @@ Workspace = Annotated[
 ]
 
 
-def workspace_store(x_workspace: Workspace):
+def workspace_store(request: Request, x_workspace: Workspace):
     if not x_workspace.strip("0-"):
         raise HTTPException(422, "Invalid workspace.")
-    return Ledger(os.getenv("FISCALGUARD_DB", "fiscalguard.db"), x_workspace)
+    store = Ledger(os.getenv("FISCALGUARD_DB", "fiscalguard.db"), x_workspace)
+    store.actor = request.state.person.name
+    return store
 
 
 WorkspaceStore = Annotated[Ledger, Depends(workspace_store)]
@@ -128,6 +155,17 @@ def samples():
 
 
 @api.post("/auth/login")
+def login(request: Request):
+    person = request.state.person
+    store = workspace_store(request, person.workspace)
+    return {
+        "configured": bool(store.buyer()),
+        "name": person.name,
+        "workspace": person.workspace,
+        "role": person.role,
+    }
+
+
 @api.get("/session")
 def session(store: WorkspaceStore, response: Response):
     response.headers["Cache-Control"] = "no-store"
@@ -275,7 +313,9 @@ def period_audit(store, period, *, count_only=False):
 
 @public.get("/work-queue")
 def work_queue(
-    store: WorkspaceStore, response: Response, period: str | None = Depends(selected_period)
+    store: WorkspaceStore,
+    response: Response,
+    period: str | None = Depends(selected_period),
 ):
     period = period or tarms.current_period()
     schedule = tarms.schedule_for(store, period)
@@ -443,7 +483,7 @@ def resolve(store: Store, id: int, review: Review):
             id,
             review.revision,
             review.edited,
-            edited_by=review.edited_by,
+            edited_by=store.actor,
             reason=review.reason,
             confirmed=review.confirmed,
         )
@@ -505,14 +545,33 @@ class FollowUp(BaseModel):
 
 @api.post("/ledger/{id}/follow-up")
 def follow_up(store: Store, id: int, update: FollowUp):
-    row=lookup(store,id)
+    lookup(store, id)
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        previous=db.execute("SELECT new_value FROM audit_log WHERE invoice_id=? AND field_name='supplier_status' ORDER BY rowid DESC LIMIT 1",(id,)).fetchone()
-        db.execute("""INSERT INTO audit_log(invoice_id,edited_by,reason,field_name,old_value,new_value)
+        previous = db.execute(
+            "SELECT new_value FROM audit_log WHERE invoice_id=? AND field_name='supplier_status' ORDER BY rowid DESC LIMIT 1",
+            (id,),
+        ).fetchone()
+        db.execute(
+            """INSERT INTO audit_log(invoice_id,edited_by,reason,field_name,old_value,new_value)
             VALUES(?,?, 'Supplier follow-up','supplier_status',?,?)""",
-            (id,getattr(store,"actor","Reviewer"),previous[0] if previous else "Draft",update.status))
-    return {"status":update.status}
+            (
+                id,
+                getattr(store, "actor", "Reviewer"),
+                previous[0] if previous else "Draft",
+                update.status,
+            ),
+        )
+    return {"status": update.status}
+
+
+@api.delete("/ledger/{id}")
+def delete_receipt(store: Store, id: int, revision: int, confirm: Literal["delete"]):
+    lookup(store, id)
+    result = erase(store, receipt=id, revision=revision, apply=True)
+    if not result["receipts"]:
+        raise HTTPException(409, "Receipt changed. Reload before deleting.")
+    return result
 
 
 @api.post("/tarms/import")

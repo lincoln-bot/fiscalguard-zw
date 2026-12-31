@@ -1,26 +1,40 @@
-# Deploy the FiscalGuard demo
+# Secure deployment and recovery
 
-[Return to the project guide](../README.md)
+Use synthetic documents until the [privacy checklist](privacy.md) and real-layout evaluation are complete. Run the following commands from the repository root using the backend virtual environment.
 
-Use fictional data. Free availability depends on plan eligibility. Vercel Hobby is for personal, non-commercial projects. Check the [Hobby terms](https://vercel.com/docs/plans/hobby) before business use. [Render Free](https://render.com/docs/free) can spin down when idle and its filesystem is ephemeral. SQLite records and originals can disappear on restart, redeploy or spin-down.
+## Accounts and secrets
 
-1. In Render select **New → Web Service** and connect `lincoln-bot/fiscalguard-zw` on `main`. Choose **Docker** and **Free**. Leave Root Directory empty, set Dockerfile Path to `./backend/Dockerfile` and Docker Build Context Directory to `.`. Leave the Docker command empty. The image installs ZBar and Tesseract and runs `uvicorn src.api:app` on Render's `PORT`. Set Health Check Path to `/`. Set a fresh random `APP_ADMIN_SECRET` (at least 24 characters) in the Render environment. Deploy and copy the public service origin, for example `https://your-api.onrender.com`.
-2. In Vercel select **Add New → Project** and import the same repository. Select **Hobby** if eligible, set Root Directory to `frontend`, framework to **Vite**, Node.js to **24.x**, install command to `npm ci`, build command to `npm run build` and output directory to `dist`. Set the production environment variable `VITE_API_URL` to the Render origin without a trailing slash or `/api`. Deploy.
-3. Check that the Render service root (`/`) returns `{"status":"ok","service":"FiscalGuard ZW API"}`. The API allows requests from any origin, including Vercel previews, with CORS credentials disabled. If the API origin changes, update Vercel and rebuild the frontend.
-4. Load the Vercel URL, allow time for a cold start and follow the [queue walkthrough](../README.md#demo-walkthrough) with samples 01 and 09. Keep paid provider keys off a public demo. CORS does not prevent direct API usage.
+For a new installation run `python -m src.manage init Owner` once. Save the displayed personal key in a password manager and note the workspace UUID. The root `.env` holds the database key. The private `.accounts.json` contains only token digests, roles, names and workspace IDs. Securely back up both files separately from the ledger. Losing the encryption key loses the data. Do not commit or copy either into a frontend build.
 
-## Storage and access
+Use a distinct name per person. Substitute the UUID shown at setup. Run account commands one at a time as the server operator.
 
-The default `fiscalguard.db` stores original documents and history unencrypted. The React client keeps a random workspace key in browser local storage. Clearing it loses access while records may remain on disk. Anyone with the workspace ID can read receipts, original images and audit history. Writes and sensitive downloads also require the shared admin secret. For private self-hosting set `FISCALGUARD_DB` to a writable persistent path. The login form sends the secret as a bearer token. Use HTTPS. Never put the secret in Vite or Git.
-
-Use fictional data on public demos. Before processing sensitive documents, enforce authentication and user permissions upstream, restrict storage access, establish retention, encryption and backups, control provider access and verify local tax settings and export mappings with the responsible accountant.
-
-## Building behind a TLS proxy
-
-The Dockerfile's optional BuildKit mount supplies trusted CA certificates to pip during installation. It is separate from the runtime admin password. If your build host uses a managed TLS proxy, use its trusted public CA bundle.
-
-```bash
-docker build --secret id=ca,src=/etc/ssl/certs/ca-certificates.crt -f backend/Dockerfile -t fiscalguard .
+```sh
+python -m src.manage add WORKSPACE_UUID Nia reviewer
+python -m src.manage add WORKSPACE_UUID Sam viewer
+python -m src.manage revoke WORKSPACE_UUID Sam
 ```
 
-Pass the admin secret at runtime through the hosting environment. The build context excludes the root `.env`.
+Administrators can configure the buyer, delete receipts and perform all reviewer actions. Reviewers can read, upload, edit, follow up, import and export. Viewers have read-only access without exports. Personal keys are random bearer credentials. Revoke a compromised credential and issue a new one. Provision a second administrator before rotating the first. File registry changes apply on the next request. For environment-based registries update the deployment secret and recreate the API. Revocation does not erase local copies or recover queued uploads.
+
+## Persistent API and daily backups
+
+On a fresh host with Docker Compose and the two local setup files, run
+
+```sh
+FISCALGUARD_ACCOUNTS="$(cat .accounts.json)" docker compose up -d --build
+docker compose logs backups
+```
+
+The API listens on loopback port 8100. Serve the Vite build behind HTTPS. Proxy `/api` to the service or set `VITE_API_URL` before building. Configure `FISCALGUARD_ORIGINS` with exact comma-separated trusted UI origins. Use a trusted reverse proxy with request limits, client IP forwarding and rate limits across workers. Disable request body, query, credential and receipt logging in proxies and monitoring. API limits per client IP and process are 20 login attempts and 240 other API requests per minute. Files are limited to 12 MiB, total requests to 13 MiB including multipart overhead. Send known-length bodies.
+
+Compose uses separate named ledger and snapshot volumes. Keep the project name and volumes across redeploys. Never run `down -v` on a live installation. Mount an encrypted persistent volume at `/app/storage` on hosted services and protect temporary storage, swap and exports. An ephemeral free filesystem is unsuitable. The worker waits for a ledger and makes a verified encrypted snapshot daily. Set `FISCALGUARD_BACKUP_DAYS` to the approved positive number of days to expire worker snapshots after a successful backup. Without it snapshots do not expire automatically. Monitor failures and backup age. Replicate snapshots to a separately controlled off-host destination. Local volumes cannot protect against loss of the host.
+
+For a manual backup use `python -m src.manage backup /secure/backups` with the correct `FISCALGUARD_DB` path. To restore, stop writes, keep the current files, and run `python -m src.manage restore /secure/backups/SNAPSHOT.enc /secure/restored.db` with the original encryption key. The destination must be new. Test the restored copy, point the API and worker at it, restart and verify the workspace. Repeat restore drills regularly. If using a managed TLS proxy for builds, pass the trusted certificate bundle via Docker BuildKit secret `ca`.
+
+## Migrating an older ledger
+
+Preserve the old workspace UUID and stop all writers. Initialise secrets in a fresh checkout without the old ledger or .env present. Run `python -m src.manage encrypt /secure/old.db /secure/new.db` and add the intended administrator to the **old** workspace UUID. Set `FISCALGUARD_DB` to the encrypted destination. Test counts, images, history and schedules before retiring plaintext originals under your approved policy. Existing shared secrets are not accepted. Do not start a fresh, empty workspace over an existing deployment.
+
+## Deletion and retention
+
+The administrator can permanently delete an individual receipt and its history in receipt details after confirmation. Imported schedules have their own lifecycle. Preview expiry with `python -m src.manage expire WORKSPACE_UUID DAYS` and repeat with `--apply` only after checking the counts and any legal hold. Receipts use creation time, schedules use the end of the schedule month. The command also removes related original files, history, audit rows and expired schedule templates. Run it on your approved schedule. Protect backup retention separately and reapply approved deletions after restoration. No tax retention period is assumed.

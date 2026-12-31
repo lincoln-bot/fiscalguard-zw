@@ -415,7 +415,7 @@ def test_review_logs_each_field_and_preserves_qr(tmp_path, monkeypatch, auth):
         "reason": "Verified original",
     }
     with TestClient(
-        app, headers={"Authorization": auth, "X-Workspace": workspace}
+        app, headers=auth(workspace,name="reviewer-7")
     ) as client:
         url = f"/api/exceptions/{key}/resolve"
         response = client.post(url, json=body)

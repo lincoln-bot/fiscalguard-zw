@@ -19,3 +19,4 @@ python-dotenv>=1.0
 
 opencv-python-headless>=4.10,<6
 numpy>=1.26
+sqlcipher3-binary>=0.6,<0.7

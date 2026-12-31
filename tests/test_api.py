@@ -1,3 +1,4 @@
+from conftest import account
 import csv
 import io
 import json
@@ -16,7 +17,7 @@ TRUTH = json.loads((DATA / "ground_truth.json").read_text())
 def client(auth, tmp_path, monkeypatch):
     monkeypatch.setenv("FISCALGUARD_DB", str(tmp_path / "api.db"))
     with TestClient(
-        app, headers={"Authorization": auth, "X-Workspace": str(uuid.uuid4())}
+        app, headers=auth()
     ) as c:
         assert c.post("/api/buyer", json={"tin": "2000123456"}).is_success
         yield c
@@ -101,7 +102,7 @@ def test_review(client):
 def test_reject_and_isolate(client):
     r = run(client, "09-USD-missing-device.pdf")
     path = f"/api/exceptions/{r['id']}/resolve"
-    other = {"X-Workspace": str(uuid.uuid4())}
+    other = account()
     assert client.post(
         "/api/buyer", headers=other, json={"tin": "2000123456"}
     ).is_success
@@ -436,12 +437,12 @@ def test_audit_log_is_read_only_and_scoped_to_workspace_and_receipt_period(clien
     rejection, change = response.json()
     assert rejection["new_value"] == "REJECTED"
     assert change["invoice_id"] == row["id"]
-    assert change["edited_by"] == "Rudo"
+    assert change["edited_by"] == "Tester"
     assert change["reason"] == "Checked original"
     assert change["field_name"] == "supplier_name"
     assert (change["old_value"], change["new_value"]) == (original, "Corrected name")
     assert (
-        client.get(url, headers={"X-Workspace": str(uuid.uuid4())}).json() == []
+        client.get(url, headers=account()).json() == []
     )
     assert client.get("/api/audit-log?period=2022-01").json() == []
     assert client.post(url).status_code == 405

@@ -18,6 +18,8 @@ def evaluate() -> dict[str, int]:
         p.name for p in SAMPLES.glob("*") if p.is_file()
     }
     scores = {"qr": 0, "fields": 0, "status": 0, "approved": 0, "flagged": 0}
+    import os, secrets
+    os.environ.setdefault("FISCALGUARD_DB_KEY", secrets.token_hex(32))
     with TemporaryDirectory() as d:
         ledger = Ledger(Path(d) / "eval.db")
         for name in truth:

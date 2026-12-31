@@ -2,9 +2,7 @@
 
 [Project guide](../README.md) · [Local Swagger UI](http://127.0.0.1:8100/docs) · [FastAPI routes](../src/api.py)
 
-Send a private UUID v4 in `X-Workspace` and reuse it across requests. The browser stores this value locally. Health, upload preview and sample preview work without a workspace ID.
-
-Workspace reads are public to anyone with the workspace ID. Sample listings (`GET /api/samples`) and sample previews also work without an ID. Send `Authorization: Bearer <secret>` for all POST requests, session checks, ledger and TaRMS exports and claims drafts. Use `POST /api/auth/login` with the workspace header to verify access and check buyer setup. Protected operations return 503 if the server secret (`APP_ADMIN_SECRET`, fallback `ADMIN_SECRET`) is missing or misconfigured. Keep it out of frontend builds.
+Send your personal key as `Authorization: Bearer <key>`. POST to `/api/auth/login` to get the assigned workspace, role, name and buyer setup status. Use that workspace in `X-Workspace` for subsequent requests. Health, sample listings and bundled sample previews remain public. Authentication failures return 401, role or workspace denials 403 and unavailable credentials or database configuration 503. See [accounts and limits](deployment.md).
 
 ## Run an audit without a provider key
 
@@ -12,8 +10,8 @@ With the [local stack running](../README.md#local-quickstart), use a fresh works
 
 ```bash
 api=http://127.0.0.1:8100
-workspace=$(python -c 'import uuid; print(uuid.uuid4())')
-auth="Authorization: Bearer $APP_ADMIN_SECRET" # Set in your shell first
+workspace="$FISCAL_WORKSPACE" # UUID printed during setup
+auth="Authorization: Bearer $FISCAL_PERSONAL_KEY" # Set in your shell first
 curl -fsS -H "$auth" -H "X-Workspace: $workspace" -H "Content-Type: application/json" -d '{"tin":"2000123456"}' "$api/api/buyer"
 curl -fsS -H "$auth" -X POST -H "X-Workspace: $workspace" "$api/api/audit/sample/09-USD-missing-device.pdf"
 curl -fsS -H "$auth" -H "X-Workspace: $workspace" "$api/api/exceptions"
@@ -26,7 +24,7 @@ After setup, the audit response includes `state`, `extracted`, `validation`, `au
 | Method | Path | Contract |
 | --- | --- | --- |
 | GET | `/` | Health check |
-| GET | `/api/session` | Validate the secret and check workspace setup |
+| GET | `/api/session` | Validate the personal key and check workspace setup |
 | POST | `/api/buyer` | Set the buyer TIN once with `{"tin":"2000123456"}` for a demo workspace |
 | GET | `/api/tarms/claims?period=2025-10` | Excel draft using the imported template. Requires Input Tax Claimed and Claimable |
 | POST | `/api/records/{source}` | Compare bank or purchase records and return a CSV |
@@ -38,6 +36,8 @@ After setup, the audit response includes `state`, `extracted`, `validation`, `au
 | GET | `/api/dashboard` | Metrics, recent runs and sample names. `days` defaults to 30 and accepts 1–90 |
 | POST | `/api/tarms/import?period=2025-10` | Multipart `file` containing a TaRMS Input Tax schedule. Returns the monthly dashboard |
 | GET | `/api/tarms/export?period=2025-10&format=xlsx` | Reconciled schedule with both VAT amounts, category, problem and next action. Formats are `csv` (default) and `xlsx` |
+| POST | `/api/ledger/{id}/follow-up` | JSON status Draft, Sent, Received or Resolved. Does not contact the supplier |
+| DELETE | `/api/ledger/{id}?revision=0&confirm=delete` | Admin only. Supply the current revision to delete the receipt and its history |
 | GET | `/api/ledger` | Saved invoices in the workspace |
 | GET | `/api/ledger/export` | CSV of receipts that passed local checks. Use `?samples=true` for samples only |
 | GET | `/api/ledger/{id}` | One saved receipt with its full extraction, revision and validation errors |

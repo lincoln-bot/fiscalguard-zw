@@ -17,7 +17,7 @@ import {
 import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "./style.css";
-import { Access, Admin } from "./Access";
+import { Access, Admin, type Person } from "./Access";
 import mark from "./icon.svg";
 import { json, setKey, type AuditEntry, type Dashboard } from "./api";
 import { InstallApp } from "./InstallApp";
@@ -198,12 +198,21 @@ function App() {
   const [notice, setNotice] = useState("");
   const [panel, showPanel] = useState<Panel>();
   const [unlocked, setUnlocked] = useState(false);
-  const [login, setLogin] = useState(false);
+  const [login, setLogin] = useState(true);
+  const [person, setPerson] = useState<Person>();
   const pending = useRef<Panel | undefined>(undefined);
   function prompt() {
     setLogin(true);
   }
   function setPanel(target: Panel) {
+    if (
+      person?.role === "viewer" &&
+      typeof target === "string" &&
+      !["Queue guide", "Sample invoices"].includes(target)
+    ) {
+      setNotice("Read-only account. Ask a reviewer to perform this action.");
+      return;
+    }
     if (
       !unlocked &&
       typeof target === "string" &&
@@ -218,6 +227,12 @@ function App() {
     window.dispatchEvent(new Event("clear-drafts"));
     setKey("");
     setUnlocked(false);
+    setPerson(undefined);
+    setLogin(true);
+    setNotice("");
+    setOutbox("");
+    setJump(false);
+    reload((v) => v + 1);
     showPanel(undefined);
   }
   useEffect(() => {
@@ -266,11 +281,11 @@ function App() {
     return () => window.removeEventListener("queue-changed", update);
   }, []);
   const { data, error } = useReport<Dashboard>(
-    "work-queue?period=" + period,
+    unlocked ? "work-queue?period=" + period : null,
     version,
   );
   const audit = useReport<AuditEntry[]>(
-    page === "audit" ? "audit-log?period=" + period : null,
+    unlocked && page === "audit" ? "audit-log?period=" + period : null,
     version,
   );
   const close = () => showPanel(undefined);
@@ -316,9 +331,32 @@ function App() {
       setPanel(target);
   }
   const active = page === "exceptions" ? "queue" : page;
+  if (!unlocked)
+    return (
+      <main className="shell">
+        <h1>FiscalGuard ZW</h1>
+        {login ? (
+          <Access
+            close={() => setLogin(false)}
+            unlock={(user) => {
+              setPerson(user);
+              setUnlocked(true);
+              setLogin(false);
+              reload((v) => v + 1);
+              if (pending.current) showPanel(pending.current);
+              pending.current = undefined;
+            }}
+          />
+        ) : (
+          <button className="primary" onClick={prompt}>
+            Sign in
+          </button>
+        )}
+      </main>
+    );
   const problem = page === "audit" ? audit.error : error;
   return (
-    <Admin.Provider value={{ unlocked, prompt }}>
+    <Admin.Provider value={{ unlocked, prompt, person }}>
       <MotionConfig reducedMotion="user">
         <header>
           <div className="shell bar">
@@ -361,14 +399,10 @@ function App() {
             <button onClick={() => setPanel("Sample invoices")}>
               Sample invoices
             </button>
-            {unlocked ? (
-              <button onClick={lock}>Sign out</button>
-            ) : (
-              <>
-                <span>Read-Only Preview</span>
-                <button onClick={prompt}>Admin Unlock</button>
-              </>
-            )}
+            <span>
+              {person?.name} · {person?.role}
+            </span>
+            <button onClick={lock}>Sign out</button>
           </div>
         </header>
         <main className="shell">
@@ -499,20 +533,6 @@ function App() {
             open={setPanel}
             close={close}
             refresh={refresh}
-          />
-        )}
-        {login && (
-          <Access
-            close={() => {
-              pending.current = undefined;
-              setLogin(false);
-            }}
-            unlock={() => {
-              setUnlocked(true);
-              setLogin(false);
-              if (pending.current) showPanel(pending.current);
-              pending.current = undefined;
-            }}
           />
         )}
       </MotionConfig>

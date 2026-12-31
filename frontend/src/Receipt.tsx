@@ -1,3 +1,4 @@
+import { deleteReceipt } from "./api";
 import { trace } from "./workflow";
 import { useRef, useLayoutEffect } from "react";
 import { Admin } from "./Access";
@@ -151,6 +152,7 @@ function Draft({ item, record }: { item: QueueItem; record: Run }) {
 export function Receipt({ item, nextItem, open, run, refresh }: Props) {
   const [record, setRecord] = useState<Run>();
   const [error, setError] = useState("");
+  const { person } = useContext(Admin);
   const id = item.invoice_id;
   useEffect(() => {
     if (id === null) return;
@@ -212,9 +214,11 @@ export function Receipt({ item, nextItem, open, run, refresh }: Props) {
             </button>
           </>
         )}
-        {record && item.category !== "Ready to claim" && (
-          <Draft item={item} record={record} />
-        )}
+        {record &&
+          person?.role !== "viewer" &&
+          item.category !== "Ready to claim" && (
+            <Draft item={item} record={record} />
+          )}
         {id !== null && !record && !error && (
           <p role="status">Loading details…</p>
         )}
@@ -227,9 +231,41 @@ export function Receipt({ item, nextItem, open, run, refresh }: Props) {
         {id === null && (
           <button onClick={() => open("Import TaRMS")}>Import TaRMS</button>
         )}
+        {record && person?.role === "admin" && (
+          <details>
+            <summary>Delete receipt</summary>
+            <p>
+              Removes this receipt, original, revisions and follow-up log.
+              Schedules and previous backups have separate retention.
+            </p>
+            <button
+              className="danger"
+              type="button"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Permanently delete this receipt and its history?",
+                  )
+                )
+                  run(async () => {
+                    await deleteReceipt(record.id, record.revision);
+                    refresh(
+                      item.invoice_date?.slice(0, 7) ||
+                        new Date().toISOString().slice(0, 7),
+                      "Receipt deleted.",
+                    );
+                  });
+              }}
+            >
+              Delete permanently
+            </button>
+          </details>
+        )}
         {error && <p role="alert">{error}</p>}
         {record &&
-          (record.state !== "REJECTED" ? (
+          (person?.role === "viewer" ? (
+            <p>Read-only receipt</p>
+          ) : record.state !== "REJECTED" ? (
             <Review
               nextItem={nextItem}
               record={record}
@@ -325,7 +361,7 @@ function Review({
     remember(next);
   }
   const [reject, setReject] = useState(false);
-  const [reviewer, setReviewer] = useState(draft?.values.edited_by ?? "");
+  const reviewer = useContext(Admin).person?.name ?? "";
   const [reason, setReason] = useState(draft?.values.reason ?? "");
   const { unlocked, prompt } = useContext(Admin);
   function save(e: FormEvent<HTMLFormElement>) {
@@ -675,12 +711,7 @@ function Review({
         )}
       <label>
         Reviewer name
-        <input
-          required
-          name="edited_by"
-          value={reviewer}
-          onChange={(e) => setReviewer(e.target.value)}
-        />
+        <input required name="edited_by" value={reviewer} readOnly />
       </label>
       <label>
         Reason

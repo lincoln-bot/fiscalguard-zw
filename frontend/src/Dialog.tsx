@@ -157,8 +157,8 @@ export function Dialog({
               claims or contact suppliers.
             </p>
             <p>
-              This browser stores your workspace key. Use a separate browser
-              profile for sample receipts, which count toward period totals.
+              Your account selects the workspace. Use a separate test workspace
+              for samples, which count toward period totals.
             </p>
           </>
         )}

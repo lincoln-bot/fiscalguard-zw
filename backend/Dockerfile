@@ -6,7 +6,8 @@ RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt pip inst
 COPY src src
 COPY backend backend
 COPY data/sample_invoices data/sample_invoices
-RUN chmod -R a+rX src backend data && useradd --create-home fiscal && mkdir /app/storage && chown fiscal /app/storage
+RUN chmod -R a+rX src backend data && useradd --create-home fiscal && mkdir /app/storage /app/backups && chown fiscal /app/storage /app/backups
 ENV FISCALGUARD_DB=/app/storage/fiscalguard.db
+VOLUME ["/app/storage"]
 USER fiscal
-CMD ["sh","-c","exec uvicorn src.api:app --host 0.0.0.0 --port ${PORT:-8100}"]
+CMD ["sh","-c","exec uvicorn src.api:app --no-access-log --host 0.0.0.0 --port ${PORT:-8100}"]

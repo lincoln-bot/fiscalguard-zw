@@ -137,7 +137,7 @@ def test_parts_upload_preserves_originals_and_requires_review(
     ]
     with (
         TestClient(
-            app, headers={"X-Workspace": workspace, "Authorization": auth}
+            app, headers=auth(workspace)
         ) as client,
         patch("src.extractor.online") as ai,
         patch(

@@ -77,20 +77,21 @@ export type Dashboard = {
   at_risk: Money;
   items: QueueItem[];
 };
-let adminKey = "";
+let personalKey = "";
 export function setKey(value: string) {
-  adminKey = value;
+  personalKey = value;
   identify(value, (localStorage.fiscalWorkspace ||= crypto.randomUUID()));
 }
 async function send<T>(
   path: string,
   body: FormData | string | undefined,
   read: (response: Response) => Promise<T>,
+  method?: "DELETE",
 ): Promise<T> {
-  const key = adminKey;
+  const key = personalKey;
   const workspace = (localStorage.fiscalWorkspace ||= crypto.randomUUID());
   // Never replay a review, schedule replacement or AI upload automatically.
-  const attempts = body === undefined ? 2 : 1;
+  const attempts = !method && body === undefined ? 2 : 1;
   for (let attempt = 1; ; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(
@@ -101,7 +102,7 @@ async function send<T>(
       const response = await fetch(
         (import.meta.env.VITE_API_URL || "") + "/api/" + path,
         {
-          method: body === undefined ? "GET" : "POST",
+          method: method ?? (body === undefined ? "GET" : "POST"),
           headers: {
             "X-Workspace": workspace,
             ...(key ? { Authorization: "Bearer " + key } : {}),
@@ -117,7 +118,7 @@ async function send<T>(
         path !== "auth/login" &&
         response.status === 401 &&
         response.headers.has("WWW-Authenticate") &&
-        key === adminKey
+        key === personalKey
       )
         window.dispatchEvent(new Event("lock"));
       if (!response.ok) {
@@ -208,3 +209,11 @@ export type AuditEntry = {
   old_value: string | null;
   new_value: string | null;
 };
+
+export const deleteReceipt = (id: number, revision: number) =>
+  send(
+    "ledger/" + id + "?confirm=delete&revision=" + revision,
+    undefined,
+    (response) => response.json(),
+    "DELETE",
+  );

@@ -1,4 +1,4 @@
-"""Synthetic reproductions. Use --runxfail to see the original failures."""
+"""Synthetic regressions from the Phase 0 audit."""
 from uuid import uuid4
 
 import pytest
@@ -10,10 +10,6 @@ from src.api import app
 from src.extractor import decode_qr, offline
 from src.schemas import ExtractedInvoice, LineItem
 from src.validator import parse_fdms_qr, validate_invoice
-
-
-def gap(reason):
-    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
 
 
 @pytest.fixture
@@ -142,7 +138,6 @@ def test_qr_retry(monkeypatch):
     assert len(attempts) > 1
 
 
-@gap("Workspace ID permits anonymous ledger reads")
 def test_private_ledger(tmp_path, monkeypatch, auth):
     monkeypatch.setenv("FISCALGUARD_DB", str(tmp_path / "test.db"))
     with TestClient(app, headers={"X-Workspace": str(uuid4())}) as client:

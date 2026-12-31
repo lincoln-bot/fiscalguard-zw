@@ -1,5 +1,6 @@
 """Run from a checkout with backend dependencies, Playwright Chromium and ffmpeg."""
 
+import hashlib
 import io
 import json
 import os
@@ -191,11 +192,11 @@ def walkthrough(page, fixtures):
         or report["audit_count"] != 1
     ):
         raise RuntimeError(report)
-    print(report, flush=True)
+    print("Demo report ready",flush=True)
     page.add_init_script(f"localStorage.fiscalWorkspace = '{workspace}'")
     page.goto(UI + "#overview")
     page.locator("#credential").fill(DEMO_KEY)
-    page.get_by_text("Unlock workspace").click()
+    page.get_by_text("Sign in",exact=True).click()
     page.locator(".network").wait_for()
     page.evaluate("document.fonts.ready")
     page.evaluate(
@@ -349,6 +350,7 @@ def main():
 
 
 def run_demo(frontend, tmp):
+    os.environ["FISCALGUARD_DB_KEY"]=secrets.token_hex(32)
     workspace = str(uuid.uuid4())
     fixtures = (workspace, *seed(Path(tmp) / "demo.db", workspace))
     sp.run(["npm", "ci"], cwd=frontend, check=True)
@@ -392,7 +394,7 @@ def run_demo(frontend, tmp):
                     start_new_session=True,
                     env=dict(
                         os.environ,
-                        APP_ADMIN_SECRET=DEMO_KEY,
+                        FISCALGUARD_ACCOUNTS=json.dumps([dict(name="Demo",role="admin",workspace=workspace,digest=hashlib.sha256(DEMO_KEY.encode()).hexdigest())]),
                         FISCALGUARD_DB=str(Path(tmp) / "demo.db"),
                     ),
                 )

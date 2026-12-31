@@ -2,14 +2,16 @@
 
 import hashlib
 import json
-import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from sqlcipher3 import dbapi2 as sqlite3
+
 from src.errors import AuditConflict
 from src.extractor import extract_invoice, is_sample
 from src.schemas import ExtractedInvoice
+from src.security import db_key
 from src.validator import FORMATS, parse_fdms_qr, valid_field, validate_invoice
 
 
@@ -25,7 +27,7 @@ class Ledger:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS buyers(workspace TEXT PRIMARY KEY, tin TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS invoices(
-              id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, digest TEXT NOT NULL,
+              id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, digest TEXT NOT NULL,
               filename TEXT NOT NULL, source BLOB NOT NULL, provider TEXT NOT NULL,
               state TEXT NOT NULL CHECK(state IN ('PENDING','EXTRACTED','APPROVED','FLAGGED','MANUALLY_APPROVED','REJECTED')),
               extracted TEXT, validation TEXT, revision INTEGER NOT NULL DEFAULT 0,
@@ -76,6 +78,15 @@ class Ledger:
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+            db.execute(f"""PRAGMA key = "x'{db_key()}'" """)
+            try:
+                db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            except (MemoryError, sqlite3.Error) as exc:
+                raise sqlite3.DatabaseError(
+                    "Unable to unlock ledger. Check the database and encryption key."
+                ) from exc
+            db.execute("PRAGMA temp_store=MEMORY")
+            db.execute("PRAGMA secure_delete=ON")
             db.row_factory = sqlite3.Row
             yield db
 

@@ -29,11 +29,11 @@ For example, [sample 01](data/sample_invoices/01-USD-valid.pdf) records **USD 41
 
 The recorded video uses seeded synthetic records with extraction mocked. It demonstrates navigation, not live OCR.
 
-After [local setup](#local-quickstart), sign in with the admin secret in a separate browser profile for samples. Set the demo buyer TIN to `2000123456`. They count toward the monthly totals. No provider key is needed.
+After [local setup](#local-quickstart), sign in with your personal administrator key in a separate sample workspace. Set the demo buyer TIN to `2000123456`. They count toward the monthly totals. No provider key is needed.
 
 1. Choose VAT period `2025-10`. Under **Add receipts**, select [sample 01](data/sample_invoices/01-USD-valid.pdf) and [sample 09](data/sample_invoices/09-USD-missing-device.pdf). Choose **Offline OCR** and **Process receipts**.
 2. Use **Import TaRMS** with the [example CSV](docs/api.md#monthly-tarms-reconciliation). Sample 01 moves from **At risk** to **Ready to claim** with USD 6.15 VAT.
-3. Open **Request new invoice** for sample 09. Compare the missing device ID with the original and copy the supplier message. Correct only transcription errors, giving a reviewer name and reason.
+3. Open **Request new invoice** for sample 09. Compare the missing device ID with the original and copy the supplier message. Correct only transcription errors, giving a reason. Your account name identifies you in the audit log.
 4. Choose **Export schedule** to download the entire period as CSV or Excel, including unresolved rows.
 
 ## Imports and filing
@@ -99,7 +99,7 @@ sequenceDiagram
 
 ## Phase 1 validation
 
-Use synthetic data only. [Phase 0](docs/phase-0.md) records the original failures and source checks. Anonymous workspace reads remain open pending Phase 5. This application performs local checks against uploaded documents and imported schedules. It has no live FDMS or TaRMS connection.
+Use synthetic data only. [Phase 0](docs/phase-0.md) records the original failures and source checks. Workspace reads require sign-in on the Phase 5 branch. This application performs local checks against uploaded documents and imported schedules. It has no live FDMS or TaRMS connection.
 
 ### Checking a receipt
 
@@ -116,11 +116,11 @@ Use synthetic data only. [Phase 0](docs/phase-0.md) records the original failure
 
 [VAT Act s.20(4)](https://zimlii.org/akn/zw/act/2002/12/eng@2019-02-20) and [Notice 30 of 2025](https://zimra.co.zw/public-notices?download=4340:public-notice-30-of-2025-buyer-details-on-fdms-fiscal-tax-invoice) inform the full tax invoice checks. Confirm applicability and buyer VAT registration in review. A standalone “Tax Invoice” or “Fiscal Tax Invoice” heading sets the full-invoice flag in offline extraction. When applicable, supplier VAT registration and buyer address are required. Buyer VAT is checked for a known registered buyer on a tax invoice unless explicitly out of scope. The buyer TIN is not proof of registration. Legacy records with unknown applicability do not trigger the new full-invoice checks automatically. Current amendments, exceptions, registration status and individual adjustment treatments require confirmation. A local pass does not establish claim eligibility.
 
-Run `pytest -q tests/test_phase0.py tests/test_phase1.py tests/test_phase2.py` for the audit and regression cases. The remaining strict expected failure covers anonymous ledger access. Reproduce it with `pytest -q tests/test_phase0.py::test_private_ledger --runxfail`.
+Run `pytest -q tests/test_phase0.py tests/test_phase1.py tests/test_phase2.py` for the audit and regression cases. Anonymous ledger access is now covered by a passing denial test.
 
 ## Phase 2 scanning and offline extraction
 
-Use synthetic receipts until workspace reads require authentication. The server retains the original uploaded bytes, including any embedded metadata, plus the transcription and scan evidence. Treat the raw text as sensitive, even when a field was not recognised. No provider key is needed for offline scanning. Reinstall the Python requirements for NumPy and headless OpenCV.
+Use synthetic receipts until privacy, security and real-layout checks are complete. The server retains the original uploaded bytes, including any embedded metadata, plus the transcription and scan evidence. Treat the raw text as sensitive, even when a field was not recognised. No provider key is needed for offline scanning. Reinstall the Python requirements for NumPy and headless OpenCV.
 
 ### Capture and review
 
@@ -211,9 +211,9 @@ sudo apt-get install -y libzbar0 tesseract-ocr tesseract-ocr-eng python3-venv
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-# Only for a fresh setup. Never overwrite an existing key.
-(umask 077 && set -C && python -c 'import secrets; print("APP_ADMIN_SECRET="+secrets.token_urlsafe(32))' > .env)
-uvicorn src.api:app --reload --port 8100
+# Fresh setup only. Save the personal key shown once.
+python -m src.manage init Owner
+uvicorn src.api:app --no-access-log --reload --port 8100
 ```
 
 Use `libzbar0t64` on Ubuntu releases that renamed the library. The Vite proxy expects port 8100. For the default `uvicorn src.api:app --reload` port, set `VITE_API_URL=http://127.0.0.1:8000` in `frontend/.env.local`.
@@ -225,7 +225,7 @@ cd frontend
 npm install && npm run dev
 ```
 
-Open [the app](http://localhost:5173) to browse the read-only workspace and sample invoices. Select **Admin Unlock** for writes and exports and enter the value after `APP_ADMIN_SECRET=` in the root `.env`. The key stays in browser memory until refresh or sign-out. Confirm the organisation’s ten-digit buyer TIN once per workspace. Keep the same browser profile and site storage to return to it. See [Swagger UI](http://127.0.0.1:8100/docs) for the API. Run `npm run build` in `frontend/` to type-check and generate the PWA.
+Open [the app](http://localhost:5173), enter the personal key printed during initial setup, and configure the sample workspace’s buyer TIN once. The app forgets your key on refresh or sign-out. For an existing installation, follow the [migration and recovery guide](docs/deployment.md) before running the updated API. See [Swagger UI](http://127.0.0.1:8100/docs) for the API. Run `npm run build` in `frontend/` to type-check and generate the PWA.
 
 ## Configuration and provider fallback
 
@@ -233,12 +233,15 @@ Supply backend values in the server environment. FastAPI also loads the root `.e
 
 | Variable | Where | Purpose |
 | --- | --- | --- |
-| `APP_ADMIN_SECRET` | FastAPI | Required for writes and exports (fallback `ADMIN_SECRET`). Random bearer secret of at least 24 characters. Rotate by replacing it and restarting the API |
+| `FISCALGUARD_DB_KEY` | FastAPI and backups | Required random 32-byte key in hexadecimal. Keep it outside the database and never regenerate it during redeploys |
+| `FISCALGUARD_ACCOUNT_FILE` | FastAPI | Private account registry path, default root `.accounts.json` |
+| `FISCALGUARD_ACCOUNTS` | FastAPI | Optional JSON registry from a secret manager, overriding the file |
+| `FISCALGUARD_ORIGINS` | FastAPI | Comma-separated allowed UI origins. Explicitly configure trusted origins for deployment |
 | `OPENAI_API_KEY` | FastAPI | Credential for the selected OpenAI-compatible service |
 | `OPENAI_BASE_URL` | FastAPI | Service endpoint, e.g. `https://api.groq.com/openai/v1`. Omit for native OpenAI |
 | `OPENAI_MODEL` | FastAPI | First model to try on that endpoint |
 | `GEMINI_API_KEY` | FastAPI | Enables Gemini |
-| `FISCALGUARD_DB` | FastAPI | SQLite path, default `fiscalguard.db` |
+| `FISCALGUARD_DB` | FastAPI | SQLCipher database path, default `fiscalguard.db` |
 | `VITE_API_URL` | Vite | API origin without trailing slash or `/api`. Unset uses the local proxy in development |
 
 **Privacy and consent** — Review applicable POTRAZ data protection requirements and obtain user consent before sharing personal or tax data. **Add receipts** defaults to **Offline OCR**, which processes uploads on the FiscalGuard server. External AI requires explicit consent for the selected files and provider. Rendered pages may contain names, TINs and financial details.
@@ -255,7 +258,7 @@ The following model IDs reflect code configuration. Availability depends on the 
 
 Exhausted retries leave the ledger unchanged. Select **Offline OCR** to retry locally. See [API behavior and limits](docs/api.md).
 
-**Deployment boundary** — Use synthetic data on public demos. The admin secret is shared and the ledger is unencrypted. Before using client data, add individual accounts, authorization, durable protected storage, retention controls and provider access limits. Review the [deployment checklist](docs/deployment.md).
+**Deployment boundary** — Follow the [deployment checklist](docs/deployment.md) and [privacy notice](docs/privacy.md) before onboarding clients.
 
 ## Phase 3 · local evaluation
 
@@ -270,3 +273,11 @@ Only labelled fields are counted. Lists are compared by length and position. The
 Choose a period and use the queue, import or export actions independently. Saved changes recalculate the period. Filter by supplier, status, currency or text and expand VAT at risk for the current selection. Missing VAT is counted separately. Reviewing a receipt supports zoom, source line hints on focus, side-by-side comparison, line editing and save-and-next. Source hints search the transcription and can match a repeated label. Unsaved review fields stay in the current tab for that revision until sign-out. Saved changes and supplier follow-up statuses enter the audit log. Prior approved corrections for the same supplier TIN and label sequence are optional suggestions. Never accept one without checking the image.
 
 Upload results appear beside each file. Retry individual failures before closing the dialog. While signed in, offline scans without external AI or forced reprocessing can queue in encrypted IndexedDB. Keep the app open or sign back in with the same credential on the same device to resume. Key rotation or clearing site data can make pending uploads unrecoverable. Retain the originals. The browser needs connectivity for first load, sign-in, imports, AI and server-side OCR. Opening WhatsApp transfers the draft to WhatsApp. Review it before sending and record the follow-up status manually.
+
+## Phase 5 · accounts and storage
+
+Personal bearer keys replace the shared password. Each key belongs to one named administrator, reviewer or viewer in a specific workspace. The server checks permissions and records the account performing an edit. A workspace ID alone cannot grant access. Health and bundled fictional samples remain public.
+
+The [Compose configuration](compose.yaml) mounts persistent ledger and backup volumes. SQLCipher encrypts database pages and verified backup copies. The separate worker takes daily snapshots. Set up independent off-host replication and restore testing before using real data. Local development with only Uvicorn does not start the backup worker. Use [operator commands](docs/deployment.md) to provision and revoke accounts, migrate existing data, manage retention or restore a snapshot. Read the [plain-language notice and POTRAZ checklist](docs/privacy.md).
+
+Testing covers synthetic layouts and local recovery. Zero false approvals on real receipts remains unmeasured. Do not treat this release as a compliance certification.

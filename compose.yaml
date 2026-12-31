@@ -1,0 +1,30 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      FISCALGUARD_DB_KEY: ${FISCALGUARD_DB_KEY:?Run python -m src.manage init first}
+      FISCALGUARD_ACCOUNTS: ${FISCALGUARD_ACCOUNTS:?Load the account registry first}
+      FISCALGUARD_ORIGINS: ${FISCALGUARD_ORIGINS:-http://localhost:5173}
+    volumes:
+      - ledger:/app/storage
+    ports:
+      - "127.0.0.1:8100:8100"
+    restart: unless-stopped
+  backups:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "src.backups"]
+    environment:
+      FISCALGUARD_DB_KEY: ${FISCALGUARD_DB_KEY:?Run python -m src.manage init first}
+      FISCALGUARD_BACKUP_DIR: /app/backups
+      FISCALGUARD_BACKUP_DAYS: ${FISCALGUARD_BACKUP_DAYS:-}
+    volumes:
+      - ledger:/app/storage
+      - snapshots:/app/backups
+    restart: unless-stopped
+volumes:
+  ledger:
+  snapshots:

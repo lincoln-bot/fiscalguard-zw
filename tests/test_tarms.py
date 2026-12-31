@@ -1,7 +1,8 @@
+from conftest import account
 import csv
 import io
 import json
-import sqlite3
+from src.ingest import Ledger
 import uuid
 from datetime import date
 from unittest.mock import patch
@@ -25,7 +26,7 @@ HEADER = "supplier_tin,invoice_number,vat_amount\n"
 def client(auth, monkeypatch, tmp_path):
     monkeypatch.setenv("FISCALGUARD_DB", str(tmp_path / "test.db"))
     with TestClient(
-        app, headers={"Authorization": auth, "X-Workspace": str(uuid.uuid4())}
+        app, headers=auth()
     ) as client:
         assert client.post("/api/buyer", json={"tin": "2000123456"}).is_success
         yield client
@@ -63,7 +64,7 @@ def test_excel_reconciliation_and_period_totals(client, tmp_path):
     scan(client, 7)
     scan(client, 8, invoice_date="2025-09-30")
     scan(client, 6, invoice_date="2025-11-01")
-    with sqlite3.connect(tmp_path / "test.db") as db:
+    with Ledger(tmp_path / "test.db").connect() as db:
         db.execute("UPDATE invoices SET created_at='2025-12-10 10:00:00'")
     result = client.post(
         IMPORT,
@@ -114,7 +115,7 @@ def test_excel_reconciliation_and_period_totals(client, tmp_path):
     )
     assert client.get("/api/dashboard?period=2025-11").json()["risk"]["ZiG"] == 127.5
     assert (
-        client.get(DASH, headers={"X-Workspace": str(uuid.uuid4())}).json()["total"] == 0
+        client.get(DASH, headers=account()).json()["total"] == 0
     )
 
 
@@ -209,30 +210,16 @@ def test_invalid_upload_preserves_prior_schedule(client):
 
 def test_required_auth_and_workspace_validation(client, monkeypatch):
     assert client.get(DASH, headers={"X-Workspace": "-" * 36}).status_code == 422
-    secret = str(uuid.uuid4())
-    monkeypatch.setenv("APP_ADMIN_SECRET", secret)
-    assert client.get("/").status_code == 200
-    del client.headers["Authorization"]
-    for path in (DASH, "/api/ledger", "/api/exceptions", "/api/work-queue", "/api/audit-log", "/api/samples"):
-        assert client.get(path).is_success
-    for path in (EXPORT, "/api/ledger/export", "/api/session"):
-        assert client.get(path).status_code == 401
-        assert (
-            client.get(
-                path, headers={"Authorization": "Bearer " + "-" * 36}
-            ).status_code
-            == 401
-        )
-        assert (
-            client.get(path, headers={"Authorization": f"Bearer {secret}"}).status_code
-            == 200
-        )
-    assert client.post(IMPORT, files=csv_file(HEADER)).status_code == 401
-    monkeypatch.setenv("APP_ADMIN_SECRET", "-" * 36)
-    assert (
-        client.get(EXPORT, headers={"Authorization": "Bearer " + "-" * 36}).status_code
-        == 503
-    )
+    credentials=client.headers.pop("Authorization")
+    assert client.get("/").status_code==200
+    assert client.get("/api/samples").is_success
+    for path in (DASH, "/api/ledger", "/api/exceptions", "/api/work-queue", "/api/audit-log", EXPORT, "/api/ledger/export", "/api/session"):
+        assert client.get(path).status_code==401
+        assert client.get(path,headers={"Authorization":"Bearer "+"-"*36}).status_code==401
+        assert client.get(path,headers={"Authorization":credentials}).is_success
+    assert client.post(IMPORT,files=csv_file(HEADER)).status_code==401
+    monkeypatch.setenv("FISCALGUARD_ACCOUNTS","[]")
+    assert client.get(EXPORT,headers={"Authorization":credentials}).status_code==503
 
 
 def test_period_replacement_isolated_and_currency_checked(client):
@@ -243,7 +230,7 @@ def test_period_replacement_isolated_and_currency_checked(client):
     )
     assert mismatch.json()["items"][0]["problem"] == "Currency differs"
     files = csv_file(HEADER + "2000000001,ZW-2101,6.15")
-    other = {"X-Workspace": str(uuid.uuid4())}
+    other = account()
     assert client.post(
         "/api/buyer", headers=other, json={"tin": "2000123456"}
     ).is_success
@@ -279,7 +266,7 @@ def test_flagged_receipt_details_and_review_safeguards(client):
 
     detail = f"/api/ledger/{row['id']}"
     assert (
-        client.get(detail, headers={"X-Workspace": str(uuid.uuid4())}).status_code
+        client.get(detail, headers=account()).status_code
         == 404
     )
     url = f"/api/exceptions/{row['id']}/resolve"
@@ -302,7 +289,7 @@ def test_flagged_receipt_details_and_review_safeguards(client):
 
 
 def test_login_and_first_workspace(client, monkeypatch):
-    client.headers["X-Workspace"] = str(uuid.uuid4())
+    client.headers.update(account())
     assert client.get("/api/session").json() == {"configured": False}
     assert client.get(DASH).json()["total"] == 0
     assert client.post("/api/buyer", json={"tin": "0000000000"}).status_code == 409
@@ -310,8 +297,7 @@ def test_login_and_first_workspace(client, monkeypatch):
     assert client.post("/api/buyer", json={"tin": "2000123457"}).status_code == 409
     assert client.get("/api/session").json()["configured"]
     assert scan(client, 1)["state"] == "APPROVED"
-    monkeypatch.delenv("ADMIN_SECRET", raising=False)
-    monkeypatch.delenv("APP_ADMIN_SECRET")
+    monkeypatch.setenv("FISCALGUARD_ACCOUNTS","[]")
     assert client.get("/api/session").status_code == 503
     assert client.post(IMPORT, files=csv_file(HEADER)).status_code == 503
 
@@ -431,14 +417,9 @@ def test_visitor_access(client, monkeypatch):
     login = "/api/auth/login"
     client.headers["Authorization"] = token
     assert client.post(login).is_success
-    monkeypatch.delenv("APP_ADMIN_SECRET")
-    monkeypatch.setenv("ADMIN_SECRET", token.split()[1])
-    assert client.post(login).is_success
-    monkeypatch.delenv("ADMIN_SECRET")
-    response = client.post(login)
-    assert response.status_code == 503
-    assert "APP_ADMIN_SECRET" in response.json()["detail"]
+    monkeypatch.setenv("FISCALGUARD_ACCOUNTS","[]")
+    assert client.post(login).status_code==503
     client.headers.clear()
-    client.headers["X-Workspace"] = str(uuid.uuid4())
-    assert client.get("/api/work-queue").json()["items"] == []
-    assert client.get("/api/audit-log").json() == []
+    client.headers["X-Workspace"]=str(uuid.uuid4())
+    assert client.get("/api/work-queue").status_code==401
+    assert client.get("/api/audit-log").status_code==401
