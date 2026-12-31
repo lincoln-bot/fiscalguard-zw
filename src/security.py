@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import logging
 import os
 import re
 import time
@@ -26,8 +27,19 @@ class Account(BaseModel):
     role: Literal["admin", "reviewer", "viewer"]
 
 
+def secret_value(name):
+    """Handle literal quotes and trailing newlines from hosted secret forms."""
+    value = os.getenv(name)
+    if value is None:
+        return None
+    value = value.strip()
+    if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
+        value = value[1:-1].strip()
+    return value
+
+
 def registry():
-    raw = os.getenv("FISCALGUARD_ACCOUNTS")
+    raw = secret_value("FISCALGUARD_ACCOUNTS")
     if raw is None:
         raw = Path(
             os.getenv("FISCALGUARD_ACCOUNT_FILE", ROOT / ".accounts.json")
@@ -43,7 +55,7 @@ def registry():
 
 
 def db_key():
-    key = os.getenv("FISCALGUARD_DB_KEY", "")
+    key = secret_value("FISCALGUARD_DB_KEY") or ""
     if not re.fullmatch("[0-9a-fA-F]{64}", key) or len(set(key)) < 8:
         raise ValueError("Set a random 32-byte FISCALGUARD_DB_KEY in hexadecimal.")
     return key
@@ -59,13 +71,25 @@ def authorize(request):
             "Sign in to access your workspace.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    problems = []
     try:
         accounts = registry()
-        db_key()
     except (OSError, ValueError):
+        problems.append(
+            "invalid FISCALGUARD_ACCOUNTS"
+            if os.getenv("FISCALGUARD_ACCOUNTS") is not None
+            else "missing, unreadable or invalid account file (FISCALGUARD_ACCOUNT_FILE)"
+        )
+    try:
+        db_key()
+    except ValueError:
+        problems.append("missing or invalid FISCALGUARD_DB_KEY")
+    if problems:
+        # Validation exceptions can contain secret input. Log only fixed labels.
+        logging.getLogger(__name__).error("Sign-in unavailable: %s", ", ".join(problems))
         raise HTTPException(
-            503, "Account or storage configuration unavailable."
-        ) from None
+            503, "Server setup is incomplete. Ask the administrator to check the API logs."
+        )
     digest = hashlib.sha256(auth[7:].encode()).hexdigest()
     person = next((p for p in accounts if hmac.compare_digest(p.digest, digest)), None)
     if not person:

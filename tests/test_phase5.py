@@ -147,3 +147,32 @@ def test_registry_provision_and_revocation(tmp_path, monkeypatch, capsys):
         assert client.post("/api/auth/login").json()["workspace"] == scope
         write_accounts(path, registry()[:1])
         assert client.post("/api/auth/login").status_code == 401
+
+
+def test_hosted_secret_formatting(tmp_path, monkeypatch, auth):
+    import os
+
+    monkeypatch.setenv("FISCALGUARD_DB", str(tmp_path / "login.db"))
+    headers = auth()
+    for name in ("FISCALGUARD_ACCOUNTS", "FISCALGUARD_DB_KEY"):
+        monkeypatch.setenv(name, f"  '{os.environ[name]}'\n")
+    with TestClient(app) as client:
+        response = client.post("/api/auth/login", headers=headers)
+        assert response.status_code == 200
+        assert response.json()["workspace"] == headers["X-Workspace"]
+
+
+def test_setup_failure_logs_only_setting_names(monkeypatch, caplog, tmp_path, auth):
+    headers = auth()
+    monkeypatch.setenv("FISCALGUARD_ACCOUNTS", "private-invalid-registry")
+    monkeypatch.setenv("FISCALGUARD_DB_KEY", "private-invalid-key")
+    with TestClient(app) as client:
+        response = client.post("/api/auth/login", headers=headers)
+        assert response.status_code == 503
+        for name in ("FISCALGUARD_ACCOUNTS", "FISCALGUARD_DB_KEY"):
+            assert name in caplog.text and name not in response.text
+        assert "private-invalid" not in caplog.text + response.text
+        monkeypatch.delenv("FISCALGUARD_ACCOUNTS")
+        monkeypatch.setenv("FISCALGUARD_ACCOUNT_FILE", str(tmp_path / "missing"))
+        assert client.post("/api/auth/login", headers=headers).status_code == 503
+        assert "FISCALGUARD_ACCOUNT_FILE" in caplog.text

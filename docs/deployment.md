@@ -38,3 +38,12 @@ Preserve the old workspace UUID and stop all writers. Initialise secrets in a fr
 ## Deletion and retention
 
 The administrator can permanently delete an individual receipt and its history in receipt details after confirmation. Imported schedules have their own lifecycle. Preview expiry with `python -m src.manage expire WORKSPACE_UUID DAYS` and repeat with `--apply` only after checking the counts and any legal hold. Receipts use creation time, schedules use the end of the schedule month. The command also removes related original files, history, audit rows and expired schedule templates. Run it on your approved schedule. Protect backup retention separately and reapply approved deletions after restoration. No tax retention period is assumed.
+
+## Sign-in returns HTTP 503
+
+Check the Python API logs for “Sign-in unavailable”. This check runs before personal key verification. On the API host, correct each flagged setting and restart all API workers.
+
+- For an invalid or missing account registry, set `FISCALGUARD_ACCOUNTS` to the full JSON array from the original private `.accounts.json`. Alternatively unset that variable completely and set `FISCALGUARD_ACCOUNT_FILE` to the path of a readable mounted registry. An empty environment value takes priority over the file. The Docker image excludes local secrets.
+- For `FISCALGUARD_DB_KEY`, restore the original 64 hexadecimal characters from the backend .env or secret backup. Paste only the value. A replacement key cannot unlock an existing ledger.
+
+Keep both settings out of Vercel frontend variables and source control. For a new empty deployment use the initialisation procedure above. After restarting, confirm sign-in and verify a known record in the expected workspace. A successful sign-in alone cannot distinguish a fresh ledger from the intended one.
