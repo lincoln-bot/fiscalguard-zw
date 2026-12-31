@@ -239,6 +239,9 @@ class Ledger:
                 if inv.receipt_global_no is None and inv.qr_payload_raw:
                     inv.receipt_global_no = original.receipt_global_no
                 inv.confidence_score = original.confidence_score
+                inv.raw_text = original.raw_text
+                inv.field_confidence = original.field_confidence
+                inv.scan_warnings = original.scan_warnings
                 before = original.model_dump()
                 for field, value in inv.model_dump().items():
                     if value == before[field]:

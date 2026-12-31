@@ -274,6 +274,8 @@ def validate_invoice(
             "Missing device ID on the original scan. Request a replacement or rescan with a matching QR."
         )
     errors.extend(fiscal_errors(inv))
+    if inv.scan_warnings and not confirmed:
+        errors.extend(inv.scan_warnings)
     if not confirmed and inv.confidence_score < CONFIDENCE_THRESHOLD:
         errors.append(
             f"Extraction confidence {inv.confidence_score:.1%} below {CONFIDENCE_THRESHOLD:.0%}. Review the source."

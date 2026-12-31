@@ -305,6 +305,9 @@ def test_gemini_invoice_request_and_response(monkeypatch):
         "receipt_global_no": None,
         "tax_table": None,
         "payments": None,
+        "field_confidence": None,
+        "raw_text": None,
+        "scan_warnings": None,
     }
 
 

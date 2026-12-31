@@ -27,7 +27,10 @@ def evaluate() -> dict[str, int]:
             inv = ExtractedInvoice.model_validate_json(row["extracted"])
             scores["qr"] += bool(inv.qr_payload_raw)
             # Confidence is measured by OCR, not printed on the invoice.
-            fields = inv.model_dump(exclude={"qr_payload_raw", "confidence_score"})
+            assert inv.raw_text and inv.field_confidence
+            fields = inv.model_dump(
+                exclude={"qr_payload_raw", "confidence_score", "field_confidence", "raw_text", "scan_warnings"}
+            )
             if inv.qr_payload_raw:
                 # Synthetic generator encoded the same value in both positions.
                 assert fields.pop("receipt_global_no") == expected["invoice"]["receipt_counter"]

@@ -2,6 +2,7 @@ import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 Money = Annotated[float, Field(ge=-1e12, le=1e12)]
 
@@ -102,6 +103,9 @@ class ExtractedInvoice(StrictModel):
     vat_amount: Money | None
     total_amount: Money | None
     confidence_score: float = Field(default_factory=float, ge=0, le=1)
+    raw_text: str | None = None
+    field_confidence: SkipJsonSchema[dict[str, float] | None] = None
+    scan_warnings: SkipJsonSchema[list[str] | None] = None
     qr_payload_raw: str | None = None
 
     @model_validator(mode="after")

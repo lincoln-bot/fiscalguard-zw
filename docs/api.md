@@ -30,7 +30,7 @@ After setup, the audit response includes `state`, `extracted`, `validation`, `au
 | POST | `/api/buyer` | Set the buyer TIN once with `{"tin":"2000123456"}` for a demo workspace |
 | GET | `/api/tarms/claims?period=2025-10` | Excel draft using the imported template. Requires Input Tax Claimed and Claimable |
 | POST | `/api/records/{source}` | Compare bank or purchase records and return a CSV |
-| POST | `/api/audit/upload` | Multipart `file`. Query `provider` accepts `Offline` (default), `Gemini` or `OpenAI` |
+| POST | `/api/audit/upload` | Multipart `file` with optional repeated `parts` for additional photos of the same receipt. Query `provider` accepts `Offline` (default), `Gemini` or `OpenAI` |
 | POST | `/api/audit/sample/{sample_name}` | Bundled filename with extension, processed locally |
 | POST | `/api/preview` | Multipart `file` to JPEG without saving |
 | GET | `/api/preview/sample/{name}` | Bundled sample as JPEG |
@@ -68,8 +68,8 @@ Saved demo receipts participate in reconciliation. Use a separate workspace for 
 ## Failure and retry behavior
 
 - Both audit routes accept `?force=true` to reprocess identical bytes. A successful re-scan keeps the ID and history and increments the revision. A failed extraction leaves the prior record intact.
-- Use `confirmed: true` only after checking every field and line against the source to clear a low confidence warning. A review preserves the original QR payload and extraction confidence. Revalidation yields `MANUALLY_APPROVED` or `FLAGGED`. Rejection yields `REJECTED`. On a stale revision (`409`), reload the record before retrying.
-- Upload one unlocked PDF or single PNG/JPEG/HEIC per request. The API rejects uploads over 12 MiB (`413`) and unsupported signatures (`415`). Rendering limits are 16 megapixels after image decoder reduction and 24 megapixels for the combined PDF canvas at 200 DPI.
+- Use `confirmed: true` only after checking every field and line against the source to clear a low confidence warning. A review preserves the original QR payload, extraction confidence, `raw_text`, `field_confidence` and `scan_warnings`. Scan warnings require source confirmation. The original transcription can include sensitive details. The combined photo limit is 12 MiB. Revalidation yields `MANUALLY_APPROVED` or `FLAGGED`. Rejection yields `REJECTED`. On a stale revision (`409`), reload the record before retrying.
+- Upload one unlocked PDF or one PNG/JPEG/HEIC. For one long receipt, follow the first photo in `file` with up to five additional photos in repeated `parts` fields, in reading order. Joined photos require review. Do not mix PDFs and photos. The API rejects uploads over 12 MiB (`413`) and unsupported signatures (`415`). Rendering limits are 16 megapixels after image decoder reduction and 24 megapixels for the combined PDF canvas at 200 DPI.
 - An unconfigured remote provider returns `503`. If model attempts fail, the API surfaces the provider error or `502`. Choose `Offline` explicitly to retry with local extraction.
 
 ## Reporting

@@ -116,7 +116,26 @@ Use synthetic data only. [Phase 0](docs/phase-0.md) records the original failure
 
 [VAT Act s.20(4)](https://zimlii.org/akn/zw/act/2002/12/eng@2019-02-20) and [Notice 30 of 2025](https://zimra.co.zw/public-notices?download=4340:public-notice-30-of-2025-buyer-details-on-fdms-fiscal-tax-invoice) inform the full tax invoice checks. Confirm applicability and buyer VAT registration in review. A standalone “Tax Invoice” or “Fiscal Tax Invoice” heading sets the full-invoice flag in offline extraction. When applicable, supplier VAT registration and buyer address are required. Buyer VAT is checked for a known registered buyer on a tax invoice unless explicitly out of scope. The buyer TIN is not proof of registration. Legacy records with unknown applicability do not trigger the new full-invoice checks automatically. Current amendments, exceptions, registration status and individual adjustment treatments require confirmation. A local pass does not establish claim eligibility.
 
-Run `pytest -q tests/test_phase0.py tests/test_phase1.py` for the focused checks. Strict expected failures remain for later scanning and access-control work. Use `--runxfail` to reproduce those gaps.
+Run `pytest -q tests/test_phase0.py tests/test_phase1.py tests/test_phase2.py` for the audit and regression cases. The remaining strict expected failure covers anonymous ledger access. Reproduce it with `pytest -q tests/test_phase0.py::test_private_ledger --runxfail`.
+
+## Phase 2 scanning and offline extraction
+
+Use synthetic receipts until workspace reads require authentication. The server retains the original uploaded bytes, including any embedded metadata, plus the transcription and scan evidence. Treat the raw text as sensitive, even when a field was not recognised. No provider key is needed for offline scanning. Reinstall the Python requirements for NumPy and headless OpenCV.
+
+### Capture and review
+
+1. Under **Add receipts**, choose a PDF or photos, or take a photo. The browser checks a local thumbnail for darkness, blur and possible clipping. Retake individual photos before uploading. These warnings are estimates. If the browser cannot decode a format such as HEIC, check the original manually.
+2. Separate files are separate receipts by default. For one long receipt, select the photos from top to bottom or use **Photograph next part**. Include at least two matching lines between sections. Check the displayed order and enable **Combine these photos**. The limit is two to six images and 12 MiB combined. Exact adjacent overlaps of two to sixty lines are deduplicated for parsing. The transcription keeps every part. Always check the join in review, especially when purchases repeat or the OCR differs.
+3. Leave **Offline OCR** selected to process on the FiscalGuard server without external AI. A network connection to that server is still required. Selecting an external provider in the app requires consent for the chosen files. A change of selection, provider or grouping resets that consent.
+4. Open a flagged receipt to inspect **Original transcription**, **Scan confidence by field**, the original image preview and individual failure reasons. A QR conflict names the disputed printed identifier or date. Arithmetic checks show expected and printed amounts separately. QR parsing is local and does not establish that ZIMRA accepted a receipt.
+
+### Reading rules and limits
+
+- Original and enhanced image passes are compared on weak or incomplete scans. The fallback looks for a paper quadrilateral, corrects perspective and modest skew, levels uneven illumination and expands contrast. The scanner compares the quantity of recognised text and OCR confidence. Conflicting readings of subtotal, VAT or total stay null for review. This cannot recover ink or edges absent from the image.
+- Local QR decoding tries the original page, contrast changes, crops, scaling and rotations. PDF pages use embedded text when available, otherwise OCR. Mixed text and image PDFs and A4 pages share the existing 24-megapixel combined limit at 200 DPI. Different fiscal QR codes between pages trigger review.
+- The offline parser accepts labels on separate lines, aliases such as `INV #`, timestamps, ISO and day-first dates, decimal quantities, grouped prices, and one- or two-line items such as `BREAD 2 @ 5.00 10.00 A`. It treats `02/11/2026` as 2 November. It never tries US month-first ordering. A/B/C codes require a printed legend. No supplier-specific mapping is assumed. Printed zero percent alone does not distinguish exempt from zero-rated. Unrecognised tax codes need review. Common promotional, loyalty, cashier and till lines remain available in the transcription.
+- Field scores are heuristics from matched OCR rows, with a document-score fallback where row evidence is unavailable. Missing fields score zero. Inferred labels receive lower scores. Financial totals, invoice number, date and supplier TIN with matched OCR rows below 60% prompt review. The existing document threshold is 85%. These are local review settings, not statutory limits or calibrated probabilities. Checking the source can clear scan warnings but cannot make missing amounts or failed arithmetic pass.
+- The parser supports representative layouts. Unusual tax tables, overlapping text, severely faded or clipped slips and unsupported page layouts still need manual review. Scan quality on supplier documents and physical phones remains unmeasured. See [the Phase 0 source notes](docs/phase-0.md) and Phase 1 above for fiscal sources and outstanding legal questions.
 
 ## Engineering decisions
 
@@ -128,7 +147,7 @@ Run `pytest -q tests/test_phase0.py tests/test_phase1.py` for the focused checks
 | Handle mixed VAT | The [screening profile](src/config.py) uses 15% before 1 January 2026 and 15.5% from that date. Zero-rated and exempt lines contribute no taxable base. Compare printed VAT per rate using the rounding rules above. |
 | Keep reviewers in control | Low extraction confidence (below 0.85) triggers review. Corrections preserve the original confidence and QR payload. [Revision checks and field history](src/ingest.py) guard against stale edits and record who changed each value and why. |
 | Avoid repeat processing | SQLite reuses identical uploads by workspace and SHA-256. A matching supplier TIN, device ID, fiscal day and receipt counter can also identify a duplicate. Explicit reprocessing keeps the audit history. |
-| Support mobile capture | The [React interface](frontend/src/main.tsx) supports camera capture. For photos over 1.5 MiB, the [client](frontend/src/api.ts) tries a 1,600-pixel JPEG at 85% quality and sends it only if smaller. The installed PWA caches the app shell. Receipt processing and the queue require API connectivity. |
+| Support mobile capture | [Local photo checks](frontend/src/capture.ts) run before upload. The API retains originals and uses resized working copies. The installed PWA caches the app shell. Receipt processing and the queue require API connectivity. |
 
 ## Verified results
 
@@ -137,7 +156,7 @@ Measured on Python 3.12 with the [test suite](tests/), six PDFs and six PNGs in 
 | Check | Observed | Rate |
 | --- | ---: | ---: |
 | Nonempty QR payload recovered | 10/12 | 83.3% |
-| Exact invoice fields excluding raw QR and confidence | 11/12 | 91.7% |
+| Exact invoice fields excluding scan metadata | 11/12 | 91.7% |
 | Decision agreement | 12/12 | 100% |
 | Expected passes / expected flags | 6/6 and 6/6 | 100% |
 
@@ -145,6 +164,7 @@ Measured on Python 3.12 with the [test suite](tests/), six PDFs and six PNGs in 
 
 ```bash
 pytest -q
+node --test tests/*.test.mjs
 python tests/eval_pipeline.py
 python -m pip install coverage
 coverage run --branch --source=src.validator -m pytest -q

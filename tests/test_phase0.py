@@ -110,7 +110,6 @@ VAT 15.5% 1.34"""
     ("vat_amount", 1.34),
     ("line_items", [LineItem(description="BREAD", quantity=2, unit_price=5, total=10)]),
 ])
-@gap("POS layout")
 def test_slip(field, expected):
     assert getattr(offline(SLIP), field) == expected
 
@@ -120,7 +119,6 @@ def test_unknown(field):
     assert getattr(offline("Example"), field) is None
 
 
-@gap("Space grouping")
 def test_grouping():
     assert offline("Example\nTotal: 1 234.56").total_amount == 1234.56
 
@@ -130,12 +128,10 @@ def test_existing_formats():
     assert (parsed.currency, parsed.total_amount) == ("ZiG", 1234.56)
 
 
-@gap("Only document confidence")
 def test_confidence():
     assert offline(SLIP).model_dump().get("field_confidence")
 
 
-@gap("No QR retry after a miss")
 def test_qr_retry(monkeypatch):
     attempts = []
     def miss(image, **kwargs):
@@ -153,13 +149,11 @@ def test_private_ledger(tmp_path, monkeypatch, auth):
         assert client.get("/api/ledger").status_code in (401, 403)
 
 
-@gap("Two-line item")
 def test_two_lines():
     lines = offline("Example\nBREAD\n2 @ 5.00 10.00").line_items
     assert lines and lines[0].description == "BREAD"
 
 
-@gap("No raw transcription in extraction result")
 def test_raw_review():
     assert "Cashier: SAMPLE" in str(offline("Example\nCashier: SAMPLE").model_dump())
 

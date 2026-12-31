@@ -289,6 +289,28 @@ function Review({
           <li key={r}>{r}</li>
         ))}
       </ul>
+      {inv.raw_text && (
+        <details>
+          <summary>Original transcription</summary>
+          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            {inv.raw_text}
+          </pre>
+        </details>
+      )}
+      {inv.field_confidence && (
+        <details>
+          <summary>Scan confidence by field</summary>
+          <p>
+            Estimates from the original scan. Check low scores against the
+            image.
+          </p>
+          {Object.entries(inv.field_confidence).map(([key, score]) => (
+            <div key={key}>
+              {key.replaceAll("_", " ")} · {Math.round(score * 100)}%
+            </div>
+          ))}
+        </details>
+      )}
       <fieldset disabled={reject} hidden={reject}>
         <label>
           Document type
@@ -321,6 +343,13 @@ function Review({
           {fields.map(([key, title, type]) => (
             <label key={key}>
               {title}
+              {inv.field_confidence?.[key] != null &&
+                inv[key] != null &&
+                inv[key] !== "" && (
+                  <small>
+                    Scan {Math.round(inv.field_confidence[key] * 100)}%
+                  </small>
+                )}
               <input
                 name={key}
                 type={type || "text"}
@@ -472,13 +501,14 @@ function Review({
         />
         Reject this receipt and remove it from the queue
       </label>
-      {!reject && inv.confidence_score < 0.85 && (
-        <label className="consent">
-          <input type="checkbox" name="confirmed" />I checked every field and
-          line item against the original. Clear the confidence warning if all
-          other checks pass.
-        </label>
-      )}
+      {!reject &&
+        (inv.confidence_score < 0.85 || !!inv.scan_warnings?.length) && (
+          <label className="consent">
+            <input type="checkbox" name="confirmed" />I checked every field and
+            line item against the original. Clear the confidence warning if all
+            other checks pass.
+          </label>
+        )}
       <label>
         Reviewer name
         <input

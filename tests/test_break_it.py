@@ -274,7 +274,13 @@ def test_multiline_text_and_pdf_no_qr():
     ):
         parsed = extract_invoice(buf.getvalue())
         ocr.assert_called_once()
-    assert parsed == offline("\r\n".join(lines)) == invoice(confidence_score=0.6)
+    metadata = {"raw_text", "field_confidence"}
+    assert (
+        parsed.model_dump(exclude=metadata)
+        == offline("\r\n".join(lines)).model_dump(exclude=metadata)
+        == invoice(confidence_score=0.6).model_dump(exclude=metadata)
+    )
+    assert parsed.raw_text.splitlines() == lines
     assert not offline("Buyer Name:\nBuyer TIN: 0123456789").buyer_name
 
 

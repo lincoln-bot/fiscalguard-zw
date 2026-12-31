@@ -27,6 +27,9 @@ export type Invoice = {
     | { description: string; amount: number | null; currency: string | null }[]
     | null;
   confidence_score: number;
+  raw_text?: string | null;
+  field_confidence?: Record<string, number> | null;
+  scan_warnings?: string[] | null;
   qr_payload_raw: string | null;
   [key: string]: unknown;
 };

@@ -1,13 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { inspectPhoto } from "./capture";
 import { Camera, Download, X } from "lucide-react";
-import {
-  compressPhoto,
-  json,
-  request,
-  upload,
-  type QueueItem,
-  type SavedRun,
-} from "./api";
+import { json, request, upload, type QueueItem, type SavedRun } from "./api";
 import { Receipt, Preview } from "./Receipt";
 
 function Samples() {
@@ -257,10 +251,36 @@ function Upload({
   const [provider, setProvider] = useState("Offline");
   const [consent, setConsent] = useState(false);
   const [rescan, setRescan] = useState(false);
+  const [combine, setCombine] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [warnings, setWarnings] = useState<string[][]>([]);
+  const replacing = useRef<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setWarnings([]);
+    setChecking(!!files.length);
+    async function check() {
+      const results: string[][] = [];
+      for (const file of files) {
+        if (cancelled) return;
+        results.push(await inspectPhoto(file));
+      }
+      if (!cancelled) {
+        setWarnings(results);
+        setChecking(false);
+      }
+    }
+    void check();
+    return () => {
+      cancelled = true;
+    };
+  }, [files]);
   const external = provider !== "Offline";
-  const allowed = files.length > 0 && (!external || consent);
+  const allowed = files.length > 0 && !checking && (!external || consent);
   function select(list: FileList | null) {
-    setFiles(Array.from(list ?? []));
+    if (!list?.length) return;
+    setFiles(Array.from(list));
+    setCombine(false);
     setRescan(false);
     setConsent(false);
   }
@@ -270,14 +290,17 @@ function Upload({
     run(async () => {
       const results: SavedRun[] = [];
       const failed: string[] = [];
-      for (const file of files) {
+      for (const file of combine ? files.slice(0, 1) : files) {
         try {
+          const body = upload(file);
+          if (combine)
+            for (const part of files.slice(1)) body.append("parts", part);
           results.push(
             await json<SavedRun>(
               "audit/upload?provider=" +
                 provider +
                 (rescan ? "&force=true" : ""),
-              upload(await compressPhoto(file)),
+              body,
             ),
           );
         } catch (e) {
@@ -316,17 +339,85 @@ function Upload({
         ref={camera}
         accept="image/*"
         capture="environment"
-        onChange={(e) => select(e.target.files)}
+        onChange={(e) => {
+          const photo = e.target.files?.[0];
+          if (!photo) return;
+          const index = replacing.current;
+          if (index === null) select(e.target.files);
+          else {
+            const next = [...files];
+            next[index] = photo;
+            setFiles(next);
+            setConsent(false);
+          }
+          e.target.value = "";
+        }}
       />
       <button
         type="button"
         className="camera"
-        onClick={() => camera.current?.click()}
+        onClick={() => {
+          replacing.current = null;
+          camera.current?.click();
+        }}
       >
         <Camera />
         Take photo
       </button>
-      {!!files.length && <small>{files.map((f) => f.name).join(", ")}</small>}
+      {checking && <p role="status">Checking focus, light and edges…</p>}
+      {files.map((f, i) => (
+        <div key={i}>
+          <small>
+            {i + 1}. {f.name}
+          </small>
+          {warnings[i]?.map((message) => (
+            <p role="alert" key={message}>
+              {message}
+            </p>
+          ))}
+          {!/\.pdf$/i.test(f.name) && (
+            <button
+              type="button"
+              onClick={() => {
+                replacing.current = i;
+                camera.current?.click();
+              }}
+            >
+              Retake photo {i + 1}
+            </button>
+          )}
+        </div>
+      ))}
+      {files.length > 0 && files.every((f) => !/\.pdf$/i.test(f.name)) && (
+        <>
+          {files.length < 6 && (
+            <button
+              type="button"
+              onClick={() => {
+                replacing.current = files.length;
+                camera.current?.click();
+              }}
+            >
+              Photograph next part
+            </button>
+          )}
+          {files.length > 1 && (
+            <label className="consent">
+              <input
+                type="checkbox"
+                checked={combine}
+                onChange={(e) => {
+                  setCombine(e.target.checked);
+                  setConsent(false);
+                }}
+              />
+              Combine these photos as one receipt in the order shown (up to six,
+              12 MiB total). Include two overlapping lines and check joins in
+              review.
+            </label>
+          )}
+        </>
+      )}
       <label>
         Extraction method
         <select

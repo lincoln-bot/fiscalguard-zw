@@ -13,10 +13,18 @@ import pdfplumber
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pypdf import PdfReader
 
-from src.config import SAMPLES
+from src.config import CONFIDENCE_THRESHOLD, SAMPLES
 from src.errors import InvalidDocument, VisionError
+from src.receipt_text import (
+    NOISE,
+    confidence_fields,
+    day_first,
+    items_from,
+    join_parts,
+    number,
+)
+from src.scanning import PARTS, enhance, qr_views, render_photos
 from src.schemas import (
-    ADJUSTMENT,
     CHARGE,
     PAYMENT,
     ExtractedInvoice,
@@ -24,6 +32,7 @@ from src.schemas import (
     Payment,
     TaxRow,
 )
+from src.validator import parse_fdms_qr
 
 GEMINI_MODEL = "gemini-3.8-flash"
 
@@ -55,6 +64,7 @@ the printed currency (USD, ZiG or unsupported code). Never repair math.
 Map $ or US$ to USD and ZiG or ZWG to ZiG. Keep Z$ and ZWL unchanged.
 Always return null for qr_payload_raw. Use null for missing fiscal fields,
 null for missing amounts and empty strings for missing text.
+Keep the full original transcription in raw_text. Never interpret an ambiguous numeric date as month-first.
 Return confidence_score between 0 and 1 based on readability.
 Lower confidence for ambiguous values."""
 
@@ -94,6 +104,8 @@ def _render_pdf(data: bytes) -> Image.Image:
 
 
 def render_document(data: bytes) -> Image.Image:
+    if data.startswith(PARTS):
+        return render_photos(data, render_document)
     if not data or len(data) > 12 * 1024**2:
         raise ValueError("Choose a file up to 12 MiB.")
     if data.startswith(b"%PDF"):
@@ -130,21 +142,23 @@ def decode_qr(image: Image.Image) -> str | None:
     try:
         from pyzbar.pyzbar import ZBarSymbol, decode
 
-        results = decode(image, symbols=[ZBarSymbol.QRCODE])
+        fallback = None
+        for view in qr_views(image):
+            for result in decode(view, symbols=[ZBarSymbol.QRCODE]):
+                try:
+                    payload = result.data.decode("utf8").strip()
+                except UnicodeDecodeError:
+                    continue
+                if parse_fdms_qr(payload):
+                    return payload
+                fallback = fallback or payload or None
+        return fallback
     except (ImportError, OSError):
         warnings.warn(
             "ZBar unavailable. Install libzbar0 for QR decoding. Continuing without QR.",
             RuntimeWarning,
         )
         return None
-    for result in results:
-        try:
-            payload = result.data.decode("utf8").strip()
-        except UnicodeDecodeError:
-            continue
-        if payload:
-            return payload
-    return None
 
 
 def _gemini_schema() -> dict:
@@ -173,7 +187,7 @@ def _gemini_schema() -> dict:
 
 
 def _vision_images(image):
-    if boxes := image.info.get("pdf_pages"):
+    if boxes := image.info.get("pdf_pages") or image.info.get("photo_parts"):
         pages = []
         for box in boxes:
             buf = io.BytesIO()
@@ -361,7 +375,17 @@ def online(image: Image.Image, provider: str) -> ExtractedInvoice:
 def offline(text: str, *, confidence: float = 0.6) -> ExtractedInvoice:
     """Conservative label reader. Unstructured input always needs review."""
 
-    text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
+    raw_text = text
+    text = "\n".join(
+        " ".join(line.split())
+        for line in text.splitlines()
+        if line.strip() and not NOISE.match(line.strip())
+    )
+    text = re.sub(
+        r"(?im)^(?:inv(?:oice)?\.?|bill) *(?:no\.?|number|#) *[:#]? *",
+        "Invoice: ",
+        text,
+    )
     # PDF text layers often put adjacent columns on a single line.
     text = re.sub(r"(?i)[ \t]+(?=(?:currency|buyer tin):)", "\n", text)
 
@@ -384,14 +408,25 @@ def offline(text: str, *, confidence: float = 0.6) -> ExtractedInvoice:
     legacy = re.search(r"(?i)(?<!\w)(?:Z\$|ZWL)(?![a-z])", currency_text)
     currency = re.search(rf"(?i)(?<!\w){symbol}(?![a-z$])", currency_text)
 
-    def amount(label: str) -> float | None:
-        raw = field(
-            label, rf"-?(?:{symbol}[ \t]*)?-?(?:\d+|\d{{1,3}}(?:,\d{{3}})+)(?:\.\d+)?"
+    warnings_found = []
+
+    def amount(label: str, name: str) -> float | None:
+        pattern = rf"-?(?:{symbol}[ \t]*)?-?(?:\d+|\d{{1,3}}(?:[ ,]\d{{3}})+)(?:\.\d+)?"
+        matches = re.findall(
+            rf"(?im)^(?:{label})(?: *[:#] *\n?| +|\n)({pattern})$", text
         )
-        number = re.search(r"\d+(?:\.\d+)?", raw.replace(",", ""))
-        if not number:
+        if not matches:
             return None
-        return float(number[0]) * (-1 if "-" in raw else 1)
+        amounts = {
+            number(re.sub(symbol, "", value, flags=re.IGNORECASE).strip())
+            for value in matches
+        }
+        if len(amounts) != 1:
+            warnings_found.append(
+                "Conflicting printed amounts for " + name + ". Check the transcription."
+            )
+            return None
+        return amounts.pop()
 
     header = re.search(
         r"(?im)^(?:TAX INVOICE|CREDIT NOTE) */ *([\w-]+) */ *(\d{4}-\d\d-\d\d)$", text
@@ -404,6 +439,11 @@ def offline(text: str, *, confidence: float = 0.6) -> ExtractedInvoice:
         document_type = "CREDIT_NOTE"
     elif re.search(r"(?im)^RECEIPT$", kind):
         document_type = "RECEIPT"
+    issued = day_first(
+        header[2]
+        if header
+        else field("Date|Invoice Date|Transaction Date|Sale Date|Date/Time|Date Time")
+    )
     table = []
     payments = []
     items = []
@@ -464,30 +504,9 @@ def offline(text: str, *, confidence: float = 0.6) -> ExtractedInvoice:
                 )
                 continue
         goods.append(line)
-    for desc, qty, unit, total, tax in re.findall(
-        r"(?im)^([^\n]+?) +([0-9]+) +(-?[0-9]+\.\d{2}) +(-?[0-9]+\.\d{2})"
-        r"(?: +(standard|zero_rated|exempt))?$",
-        "\n".join(goods),
-    ):
-        label = re.search(r"(?i) *\((standard|zero_rated|exempt)\)$", desc)
-        if label:
-            desc, tax = desc[: label.start()], label[1]
-        if int(qty) > 0:
-            items.append(
-                LineItem(
-                    description=desc,
-                    quantity=float(qty),
-                    unit_price=float(unit),
-                    total=float(total),
-                    tax=tax.lower()
-                    or (
-                        "unknown"
-                        if CHARGE.fullmatch(desc) or ADJUSTMENT.match(desc)
-                        else "standard"
-                    ),
-                )
-            )
-    return ExtractedInvoice(
+    items.extend(items_from(goods, issued))
+    inv = ExtractedInvoice(
+        raw_text=raw_text,
         document_type=document_type,
         tax_table=table or None,
         payments=payments or None,
@@ -509,14 +528,14 @@ def offline(text: str, *, confidence: float = 0.6) -> ExtractedInvoice:
         or None,
         buyer_name=field("Buyer Name|Buyer|Customer Name") or None,
         buyer_tin=field("(?:Buyer|Customer) TIN") or None,
-        supplier_name=field("Supplier Name|Vendor")
+        supplier_name=field("Supplier Name|Vendor|Merchant|Seller")
         or re.split(r" +SAMPLE *\|", text.partition("\n")[0])[0],
         invoice_number=header[1]
         if header
-        else field("Invoice(?: No[.]?| Number)?", r"[\w/-]+"),
-        invoice_date=header[2]
-        if header
-        else field("Date|Invoice Date", r"\d{4}-\d\d-\d\d"),
+        else field(
+            "Invoice(?: No[.]?| Number)?|Invoice ID|Document No[.]?|Bill", r"[\w/-]+"
+        ),
+        invoice_date=issued,
         supplier_tin=field("(?:Supplier )?TIN|BP No[.]?") or None,
         supplier_vat_number=field(
             r"(?:Supplier )?VAT (?:Reg(?:istration)?[.]?(?: No[.]?| Number)?|No[.]?|Number)"
@@ -533,12 +552,22 @@ def offline(text: str, *, confidence: float = 0.6) -> ExtractedInvoice:
         currency=legacy[0]
         if legacy
         else field("Currency") or (currency[0] if currency else ""),
-        subtotal=amount("Sub[ -]?total"),
-        vat_amount=amount("VAT(?: Amount)?"),
-        total_amount=amount("(?:Grand )?Total(?: Amount)?"),
+        subtotal=amount(
+            "Sub[ -]?total|Net(?: Amount| Total)?|Total Excl(?:usive)? VAT", "subtotal"
+        ),
+        vat_amount=amount(
+            r"(?:VAT|Total VAT|Tax Amount)(?: Amount| +@? *\d+(?:\.\d+)?%)?", "VAT"
+        ),
+        total_amount=amount(
+            "(?:Grand )?Total(?: Amount| Due| Incl VAT)?|Amount Due|Invoice Total",
+            "total",
+        ),
         confidence_score=confidence if text.strip() else 0,
         line_items=items,
+        scan_warnings=warnings_found or None,
     )
+    inv.field_confidence = confidence_fields(inv)
+    return inv
 
 
 def is_sample(data: bytes) -> bool:
@@ -566,7 +595,12 @@ def extract_invoice(
         Image.DecompressionBombError,
     ) as exc:
         raise InvalidDocument(str(exc)) from exc
-    qr = decode_qr(image)
+    boxes = image.info.get("photo_parts") or image.info.get("pdf_pages")
+    pages = (image.crop(box) for box in boxes) if boxes else [image]
+    codes = list(dict.fromkeys(code for page in pages if (code := decode_qr(page))))
+    qr = next(
+        (code for code in codes if parse_fdms_qr(code)), codes[0] if codes else None
+    )
     if provider != "Offline" and os.getenv(
         {"Gemini": "GEMINI_API_KEY", "OpenAI": "OPENAI_API_KEY"}[provider]
     ):
@@ -578,7 +612,22 @@ def extract_invoice(
             raise _vision_error(provider, exc) from exc
     else:
         inv = _read_offline(data, image)
-    return inv.model_copy(update={"qr_payload_raw": qr})
+    notes = list(inv.scan_warnings or ())
+    if len({c for c in codes if parse_fdms_qr(c)}) > 1:
+        notes.append(
+            "Different fiscal QR codes across pages. Check for separate receipts."
+        )
+    if image.info.get("photo_parts"):
+        notes.append("Check the order and overlapping lines of the joined photos.")
+    inv.qr_payload_raw = qr
+    inv.scan_warnings = notes or None
+    if provider != "Offline":
+        # Numeric evidence supplied outside our local parser is never trusted.
+        inv.field_confidence = confidence_fields(inv)
+    else:
+        inv.field_confidence = inv.field_confidence or confidence_fields(inv)
+    inv.field_confidence["qr_payload_raw"] = 1.0 if qr and parse_fdms_qr(qr) else 0.0
+    return inv
 
 
 def _ocr(image: Image.Image) -> tuple[str, float]:
@@ -598,30 +647,128 @@ def _ocr(image: Image.Image) -> tuple[str, float]:
         return "", 0
     rows = []
     baseline = None
-    for y, x, height, word, _ in words:
+    for y, x, height, word, score in words:
         if baseline is None or y - baseline > height / 2:
             rows.append([])
             baseline = y
-        rows[-1].append((x, word))
-    text = "\n".join(" ".join(word for _, word in sorted(row)) for row in rows)
+        rows[-1].append((x, word, score))
+    lines = [" ".join(word for _, word, _ in sorted(row)) for row in rows]
+    image.info["ocr_scores"] = [
+        (line, mean(v for _, _, v in row) / 100) for line, row in zip(lines, rows)
+    ]
+    text = "\n".join(lines)
     return text, mean(word[-1] for word in words) / 100
 
 
-def _read_offline(data: bytes, image: Image.Image) -> ExtractedInvoice:
+def _page_text(page, embedded):
     try:
-        text = ""
-        if data.startswith(b"%PDF"):
-            with pdfplumber.open(io.BytesIO(data)) as pdf:
-                text = "\n".join(page.extract_text() for page in pdf.pages)
-        confidence = 0.6
-        try:
-            ocr_text, score = _ocr(image)
-            text = text or ocr_text
-            confidence = score
-        except (ImportError, OSError, RuntimeError):
-            warnings.warn(
-                "OCR unavailable. Enter the invoice manually.", RuntimeWarning
-            )
-        return offline(text, confidence=confidence)
+        text, score = _ocr(page)
+        if embedded.strip():
+            return embedded, score, [], None
+        alternate = None
+        if score < CONFIDENCE_THRESHOLD or not re.search(
+            r"(?im)^(?:grand )?total", text
+        ):
+            try:
+                improved = enhance(page)
+                candidate, quality = _ocr(improved)
+            except (OSError, RuntimeError, ValueError):
+                return text, score, page.info.get("ocr_scores", []), alternate
+            if candidate.strip() and candidate != text:
+                alternate = candidate
+                if quality * len(candidate) > score * len(text):
+                    alternate = text
+                    page, text, score = improved, candidate, quality
+        return text, score, page.info.get("ocr_scores", []), alternate
+    except (ImportError, OSError, RuntimeError):
+        warnings.warn("OCR unavailable. Enter the invoice manually.", RuntimeWarning)
+        return embedded, 0.6, [], None
+
+
+def _read_offline(data: bytes, image: Image.Image) -> ExtractedInvoice:
+    boxes = image.info.get("pdf_pages") or image.info.get("photo_parts")
+    embedded = [""] * (len(boxes) if boxes else 1)
+    if data.startswith(b"%PDF"):
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            embedded = [page.extract_text() or "" for page in pdf.pages]
+    pages = (image.crop(box) for box in boxes) if boxes else [image]
+    readings = [_page_text(page, layer) for page, layer in zip(pages, embedded)]
+    texts = [row[0] for row in readings]
+    text = join_parts(texts) if image.info.get("photo_parts") else "\n".join(texts)
+    try:
+        inv = offline(text, confidence=min(row[1] for row in readings))
     except (ValueError, OverflowError):
-        return offline("")
+        inv = offline("")
+        inv.scan_warnings = [
+            "Some printed values could not be parsed. Review the original."
+        ]
+    inv.raw_text = "\n\f\n".join(texts)
+    evidence = {}
+    for selected, _, rows, alternate in readings:
+        if alternate:
+            try:
+                first, second = offline(selected), offline(alternate)
+            except (ValueError, OverflowError):
+                inv.scan_warnings = [
+                    *(inv.scan_warnings or []),
+                    "Check the competing OCR readings.",
+                ]
+            else:
+                conflicts = []
+                for key in ("subtotal", "vat_amount", "total_amount"):
+                    values = getattr(first, key), getattr(second, key)
+                    if None not in values and values[0] != values[1]:
+                        setattr(inv, key, None)
+                        conflicts.append(key.replace("_", " "))
+                if conflicts:
+                    inv.scan_warnings = [
+                        *(inv.scan_warnings or []),
+                        "OCR readings disagree on "
+                        + ", ".join(conflicts)
+                        + ". Check the original.",
+                    ]
+                    inv.raw_text += "\n\n[Alternate OCR reading]\n" + alternate
+        for line, score in rows:
+            for key, pattern in OCR_LABELS.items():
+                if re.match(pattern, line, re.IGNORECASE):
+                    evidence[key] = min(score, evidence.get(key, 1))
+            for item in inv.line_items:
+                if line.lower().startswith(item.description.lower() + " "):
+                    evidence[item.description.lower()] = score
+    inv.field_confidence = confidence_fields(inv, evidence)
+    for key in (
+        "subtotal",
+        "vat_amount",
+        "total_amount",
+        "invoice_number",
+        "invoice_date",
+        "supplier_tin",
+    ):
+        if getattr(inv, key) is not None and key in evidence and evidence[key] < 0.6:
+            inv.scan_warnings = [
+                *(inv.scan_warnings or []),
+                f"Low OCR confidence for {key.replace('_', ' ')}. Compare with the original.",
+            ]
+    return inv
+
+
+OCR_LABELS = {
+    "subtotal": r"^(sub.?total|net)\b",
+    "vat_amount": r"^(vat(?! reg| no)|tax amount|total vat)\b",
+    "total_amount": r"^(grand total|total(?! vat)|amount due)\b",
+    "invoice_date": r"^(invoice |sale |transaction )?date",
+    "invoice_number": r"^(inv(?:oice)?|bill)\b(?! date)",
+    "supplier_tin": r"^(supplier )?tin\b",
+    "buyer_tin": r"^(buyer|customer) tin",
+    "device_id": r"^(fdms |fiscal )?device",
+    "verification_code": r"^(verification code|fiscal signature)",
+    "receipt_counter": r"^(receipt counter|counter)",
+    "fiscal_day": r"^fiscal day",
+    "receipt_global_no": r"^(receipt global|global receipt)",
+    "buyer_name": r"^(buyer|customer) name",
+    "buyer_address": r"^(buyer|customer) address",
+    "buyer_vat_number": r"^(buyer|customer) vat",
+    "supplier_vat_number": r"^(supplier )?vat (reg|no|number)",
+    "currency": r"^currency",
+    "supplier_name": r"^(supplier name|vendor|merchant|seller)",
+}

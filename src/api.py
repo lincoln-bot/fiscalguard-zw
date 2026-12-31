@@ -34,6 +34,7 @@ from src.config import SUPPORTED_CURRENCIES, vat_rate
 from src.errors import AuditConflict, InvalidDocument, VisionError
 from src.extractor import render_document
 from src.ingest import Ledger
+from src.scanning import pack_photos
 from src.schemas import ExtractedInvoice, signed_amount
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -352,10 +353,23 @@ def read_file(file):
 def upload(
     store: Store,
     file: UploadFile,
+    parts: list[UploadFile] | None = None,
     provider: Literal["Offline", "Gemini", "OpenAI"] = "Offline",
     force: bool = False,
 ):
     data = read_file(file)
+    if parts:
+        if len(parts) > 5:
+            raise HTTPException(422, "Combine up to six photos.")
+        photos = [data]
+        for part in parts:
+            photos.append(read_file(part))
+            if sum(map(len, photos)) > 12 * 1024**2:
+                raise HTTPException(413, "Combined photos exceed 12 MiB.")
+        try:
+            data = pack_photos(photos)
+        except InvalidDocument as exc:
+            raise HTTPException(422, str(exc)) from exc
     if provider != "Offline" and not os.getenv(provider.upper() + "_API_KEY"):
         raise HTTPException(503, f"{provider} is not configured. Choose offline OCR.")
     return audit(store, file.filename, data, provider, force)
