@@ -256,3 +256,11 @@ The following model IDs reflect code configuration. Availability depends on the 
 Exhausted retries leave the ledger unchanged. Select **Offline OCR** to retry locally. See [API behavior and limits](docs/api.md).
 
 **Deployment boundary** — Use synthetic data on public demos. The admin secret is shared and the ledger is unencrypted. Before using client data, add individual accounts, authorization, durable protected storage, retention controls and provider access limits. Review the [deployment checklist](docs/deployment.md).
+
+## Phase 3 · local evaluation
+
+Run `python scripts/evaluate_receipts.py` from the project root. The first run creates a private, git-ignored `data/private-receipts/ground_truth.json` with an empty list. Keep this folder on a protected local disk. The evaluator reads files directly in offline mode without submitting to a workspace or external AI.
+
+Use the array format in [the synthetic layout references](tests/layouts/reference.json). Supply an anonymous layout code, ordered relative filenames in `files`, independently reviewed `status` (APPROVED or FLAGGED), and the expected `fields` as typed JSON values. Include nulls for missing amounts. The optional `buyer_tin` selects a workspace buyer for comparison. Omit the synthetic generator's `lines`. Do not commit customer files, identifiers, real labels or keys.
+
+Only labelled fields are counted. Lists are compared by length and position. The JSON report gives exact-match counts, denominators and fractions overall and per layout. A false approval means an expected flag passed. A false flag means an expected approval failed. Extraction errors count as missed fields and incorrect decisions. Errors, false approvals and empty datasets produce nonzero exit status. Empty data is unmeasured. Run `pytest -q tests/test_phase3.py` for synthetic thermal, two-line and A4 examples. No client dataset was supplied.

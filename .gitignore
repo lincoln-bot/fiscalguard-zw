@@ -30,3 +30,8 @@ dist/
 *.tsbuildinfo
 *.log
 .DS_Store
+
+# Private evaluation inputs, outputs and encrypted backups
+/data/private-receipts/
+/backups/
+*.enc
