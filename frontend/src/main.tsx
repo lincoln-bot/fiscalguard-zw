@@ -1,3 +1,4 @@
+import { drain } from "./outbox";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
@@ -214,6 +215,7 @@ function App() {
     } else showPanel(target);
   }
   function lock() {
+    window.dispatchEvent(new Event("clear-drafts"));
     setKey("");
     setUnlocked(false);
     showPanel(undefined);
@@ -226,7 +228,43 @@ function App() {
     window.addEventListener("lock", expired);
     return () => window.removeEventListener("lock", expired);
   }, []);
+  const [outbox, setOutbox] = useState("");
+  useEffect(() => {
+    if (!unlocked) return;
+    let active = true;
+    async function sync() {
+      if (!navigator.onLine) return;
+      try {
+        const result = await drain();
+        if (!active || !result) return;
+        if (result.sent) reload((v) => v + 1);
+        setOutbox(
+          result.failed
+            ? result.failed + " offline uploads need retry."
+            : result.sent
+              ? result.sent + " queued uploads saved."
+              : "",
+        );
+      } catch {
+        if (active)
+          setOutbox("Cannot open the offline queue. Check device storage.");
+      }
+    }
+    void sync();
+    window.addEventListener("online", sync);
+    window.addEventListener("retry-queue", sync);
+    return () => {
+      active = false;
+      window.removeEventListener("online", sync);
+      window.removeEventListener("retry-queue", sync);
+    };
+  }, [unlocked]);
   const [version, reload] = useState(0);
+  useEffect(() => {
+    const update = () => reload((v) => v + 1);
+    window.addEventListener("queue-changed", update);
+    return () => window.removeEventListener("queue-changed", update);
+  }, []);
   const { data, error } = useReport<Dashboard>(
     "work-queue?period=" + period,
     version,
@@ -255,8 +293,9 @@ function App() {
       window.removeEventListener("keydown", key);
     };
   }, [panel, login]);
-  function refresh(month = period, message = "") {
+  function refresh(month = period, message = "", next?: Panel) {
     close();
+    if (next) showPanel(next);
     setNotice(message);
     setPeriod(month);
     reload((v) => v + 1);
@@ -333,6 +372,16 @@ function App() {
           </div>
         </header>
         <main className="shell">
+          {unlocked && outbox && (
+            <div role="status" className="notice">
+              {outbox}
+              <button
+                onClick={() => window.dispatchEvent(new Event("retry-queue"))}
+              >
+                Retry queue
+              </button>
+            </div>
+          )}
           {notice && (
             <div className="notice" role="status">
               {notice}
@@ -340,6 +389,9 @@ function App() {
                 <X />
               </button>
             </div>
+          )}
+          {!data && !problem && unlocked && (
+            <p role="status">Loading workspace…</p>
           )}
           {problem && (
             <div role="alert">
@@ -421,7 +473,27 @@ function App() {
         {jump && <Jump close={() => setJump(false)} choose={choose} />}
         {panel && (
           <Dialog
-            key={typeof panel === "string" ? panel : "detail"}
+            key={
+              typeof panel === "string" ? panel : "detail" + panel.invoice_id
+            }
+            nextItem={
+              typeof panel === "string"
+                ? undefined
+                : (data?.items
+                    .filter(
+                      (r) =>
+                        r.category === "Needs review" &&
+                        r.invoice_id !== panel.invoice_id,
+                    )
+                    .find(
+                      (r) => (r.invoice_id ?? 0) < (panel.invoice_id ?? 0),
+                    ) ??
+                  data?.items.find(
+                    (r) =>
+                      r.category === "Needs review" &&
+                      r.invoice_id !== panel.invoice_id,
+                  ))
+            }
             panel={panel}
             period={period}
             open={setPanel}

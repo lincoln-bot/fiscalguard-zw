@@ -17,7 +17,7 @@ const nodes = [
     y: 100,
   },
   {
-    name: "TaRMS Sync",
+    name: "TaRMS Import",
     icon: FileSpreadsheet,
     x: 514,
     y: 132,

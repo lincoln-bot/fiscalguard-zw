@@ -1,3 +1,4 @@
+import { identify } from "./outbox";
 export type Item = {
   description: string;
   quantity: number | null;
@@ -34,6 +35,8 @@ export type Invoice = {
   [key: string]: unknown;
 };
 export type Run = {
+  suggestions?: Record<string, string>;
+  supplier_status?: string;
   id: number;
   state: string;
   filename: string;
@@ -77,6 +80,7 @@ export type Dashboard = {
 let adminKey = "";
 export function setKey(value: string) {
   adminKey = value;
+  identify(value, (localStorage.fiscalWorkspace ||= crypto.randomUUID()));
 }
 async function send<T>(
   path: string,

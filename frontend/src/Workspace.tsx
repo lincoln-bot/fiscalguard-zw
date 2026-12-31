@@ -1,3 +1,4 @@
+import { exposure } from "./workflow";
 import { useState } from "react";
 import { FileSpreadsheet, History, Inbox, Search } from "lucide-react";
 import { money, type Dashboard, type AuditEntry, type QueueItem } from "./api";
@@ -186,10 +187,14 @@ export function Queue({
   );
   const [search, setSearch] = useState("");
   const [current, setCurrent] = useState(0);
+  const [currency, setCurrency] = useState("");
+  const [supplier, setSupplier] = useState("");
   const reconcile = page === "tarms";
   const query = search.trim().toLowerCase();
   const rows = data.items.filter(
     (item) =>
+      (!currency || item.currency === currency) &&
+      (!supplier || (item.supplier_tin || item.supplier_name) === supplier) &&
       (group === groups[0] ||
         group ===
           (item.invoice_id === null ? "Schedule only" : item.category)) &&
@@ -205,6 +210,7 @@ export function Queue({
           .includes(query),
       ),
   );
+  const risks = exposure(rows);
   const titles = [
     "Supplier",
     "Invoice / Receipt",
@@ -229,6 +235,58 @@ export function Queue({
         className="panel queue"
         aria-label={reconcile ? "Reconciliation" : "Work queue"}
       >
+        <div className="tools">
+          <label>
+            Supplier{" "}
+            <select
+              value={supplier}
+              onChange={(e) => {
+                setSupplier(e.target.value);
+                setCurrent(0);
+              }}
+            >
+              <option value="">All suppliers</option>
+              {[
+                ...new Map(
+                  data.items.map((i) => [
+                    i.supplier_tin || i.supplier_name,
+                    i.supplier_name || i.supplier_tin,
+                  ]),
+                ).entries(),
+              ]
+                .filter(([k]) => k)
+                .map(([k, n]) => (
+                  <option key={k} value={k}>
+                    {n} · {k}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label>
+            Currency{" "}
+            <select
+              value={currency}
+              onChange={(e) => {
+                setCurrency(e.target.value);
+                setCurrent(0);
+              }}
+            >
+              <option value="">All currencies</option>
+              <option>USD</option>
+              <option>ZiG</option>
+            </select>
+          </label>
+          <details>
+            <summary>VAT at risk by supplier ({risks.length})</summary>
+            {risks.map(([k, v]) => (
+              <p key={k}>
+                {k} · {money(v.amount / 100)}{" "}
+                {v.unknown > 0 && " + " + v.unknown + " unknown"}
+              </p>
+            ))}
+            {!risks.length && <p>No risk in this selection.</p>}
+          </details>
+        </div>
         <div className="toolbar">
           <div className="filters" role="group" aria-label="Filter by status">
             {groups.map((label) => (
@@ -286,6 +344,8 @@ export function Queue({
                 <button
                   onClick={() => {
                     setSearch("");
+                    setCurrency("");
+                    setSupplier("");
                     setGroup(groups[0]);
                     setCurrent(0);
                   }}

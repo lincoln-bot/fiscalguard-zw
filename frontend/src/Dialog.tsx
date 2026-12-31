@@ -1,3 +1,4 @@
+import { enqueue } from "./outbox";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { inspectPhoto } from "./capture";
 import { Camera, Download, X } from "lucide-react";
@@ -42,14 +43,22 @@ export type Panel =
   | QueueItem;
 type Props = {
   panel: Panel;
+  nextItem?: QueueItem;
   period: string;
   open: (panel: Panel) => void;
   close: () => void;
-  refresh: (month: string, message: string) => void;
+  refresh: (month: string, message: string, next?: Panel) => void;
 };
 export type Task = (work: () => Promise<void>) => void;
 
-export function Dialog({ panel, period, close, refresh, open }: Props) {
+export function Dialog({
+  panel,
+  nextItem,
+  period,
+  close,
+  refresh,
+  open,
+}: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -228,7 +237,13 @@ export function Dialog({ panel, period, close, refresh, open }: Props) {
           </>
         )}
         {detail && (
-          <Receipt item={panel} run={run} refresh={refresh} open={open} />
+          <Receipt
+            nextItem={nextItem}
+            item={panel}
+            run={run}
+            refresh={refresh}
+            open={open}
+          />
         )}
       </fieldset>
       {busy && <p role="status">Processing…</p>}
@@ -251,6 +266,11 @@ function Upload({
   const [provider, setProvider] = useState("Offline");
   const [consent, setConsent] = useState(false);
   const [rescan, setRescan] = useState(false);
+  const [states, setStates] = useState<Record<number, string>>({});
+  const [finished, setFinished] = useState("");
+  function mark(i: number, state: string) {
+    setStates((old) => ({ ...old, [i]: state }));
+  }
   const [combine, setCombine] = useState(false);
   const [checking, setChecking] = useState(false);
   const [warnings, setWarnings] = useState<string[][]>([]);
@@ -276,9 +296,12 @@ function Upload({
     };
   }, [files]);
   const external = provider !== "Offline";
-  const allowed = files.length > 0 && !checking && (!external || consent);
+  const allowed =
+    files.length > 0 && !finished && !checking && (!external || consent);
   function select(list: FileList | null) {
     if (!list?.length) return;
+    setStates({});
+    setFinished("");
     setFiles(Array.from(list));
     setCombine(false);
     setRescan(false);
@@ -287,11 +310,25 @@ function Upload({
   function submit(e: FormEvent) {
     e.preventDefault();
     if (!allowed) return;
+    processFiles();
+  }
+  function processFiles(retry?: number) {
     run(async () => {
       const results: SavedRun[] = [];
       const failed: string[] = [];
-      for (const file of combine ? files.slice(0, 1) : files) {
+      const jobs = combine ? files.slice(0, 1) : files;
+      for (const [i, file] of jobs.entries()) {
+        if (retry !== undefined && retry !== i) continue;
+        if (states[i] === "Saved" || states[i] === "Queued") continue;
+        mark(i, "Processing…");
         try {
+          if (!navigator.onLine) {
+            if (external || rescan)
+              throw Error("Reconnect to send to AI or reprocess.");
+            await enqueue(combine ? files : [file]);
+            mark(i, "Queued");
+            continue;
+          }
           const body = upload(file);
           if (combine)
             for (const part of files.slice(1)) body.append("parts", part);
@@ -303,23 +340,19 @@ function Upload({
               body,
             ),
           );
+          mark(i, "Saved");
         } catch (e) {
-          failed.push(file.name + " — " + String(e));
+          mark(i, "Retry · " + String(e));
+          failed.push(file.name);
         }
       }
-      if (!results.length) throw Error(failed.join(" "));
-      const months = [...new Set(results.map((r) => r.period))];
-      const duplicates = results.filter((r) => r.duplicate).length;
-      const message = [
-        results.length -
-          duplicates +
-          (rescan ? " processed for " : " added for ") +
-          months.join(", ") +
-          ".",
-        duplicates ? duplicates + " already in the ledger." : "",
-        ...failed,
-      ].join(" ");
-      refresh(months.includes(period) ? period : months[0], message);
+      const month = results[0]?.period ?? period;
+      setFinished(month);
+      if (results.length) window.dispatchEvent(new Event("queue-changed"));
+      if (failed.length)
+        throw Error(
+          "Some uploads need attention. Retry the affected files below.",
+        );
     });
   }
   return (
@@ -347,6 +380,8 @@ function Upload({
           else {
             const next = [...files];
             next[index] = photo;
+            setStates({});
+            setFinished("");
             setFiles(next);
             setConsent(false);
           }
@@ -370,6 +405,18 @@ function Upload({
           <small>
             {i + 1}. {f.name}
           </small>
+          <div className="upload-state" role="status">
+            {states[combine ? 0 : i] ?? "Waiting"}
+            {states[i]?.startsWith("Retry") && (
+              <button
+                type="button"
+                disabled={external && !consent}
+                onClick={() => processFiles(i)}
+              >
+                Retry {i + 1}
+              </button>
+            )}
+          </div>
           {warnings[i]?.map((message) => (
             <p role="alert" key={message}>
               {message}
@@ -464,7 +511,22 @@ function Upload({
           for external AI extraction.
         </label>
       )}
-      <button className="primary" disabled={!allowed}>
+      {finished && (
+        <>
+          <p role="status">
+            Saved receipts are in the queue. Offline uploads resume when signed
+            in and connected.
+          </p>
+          <button
+            className="primary"
+            type="button"
+            onClick={() => refresh(finished, "Upload list updated.")}
+          >
+            Done
+          </button>
+        </>
+      )}
+      <button className="primary" hidden={!!finished} disabled={!allowed}>
         {external ? "Send to external AI" : "Process receipts"}
       </button>
     </form>

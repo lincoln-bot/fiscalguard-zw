@@ -32,6 +32,7 @@ from backend.dashboard import APPROVED, SAMPLE_FILES, invoice, summary
 from src import records, tarms
 from src.config import SUPPORTED_CURRENCIES, vat_rate
 from src.errors import AuditConflict, InvalidDocument, VisionError
+from src.workflow import guidance
 from src.extractor import render_document
 from src.ingest import Ledger
 from src.scanning import pack_photos
@@ -494,7 +495,24 @@ def export(store: Store, samples: bool = False):
 
 @public.get("/ledger/{id}")
 def receipt(store: WorkspaceStore, id: int):
-    return lookup(store, id)
+    row = lookup(store, id)
+    return {**row, **guidance(store, row)}
+
+
+class FollowUp(BaseModel):
+    status: Literal["Draft", "Sent", "Received", "Resolved"]
+
+
+@api.post("/ledger/{id}/follow-up")
+def follow_up(store: Store, id: int, update: FollowUp):
+    row=lookup(store,id)
+    with store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        previous=db.execute("SELECT new_value FROM audit_log WHERE invoice_id=? AND field_name='supplier_status' ORDER BY rowid DESC LIMIT 1",(id,)).fetchone()
+        db.execute("""INSERT INTO audit_log(invoice_id,edited_by,reason,field_name,old_value,new_value)
+            VALUES(?,?, 'Supplier follow-up','supplier_status',?,?)""",
+            (id,getattr(store,"actor","Reviewer"),previous[0] if previous else "Draft",update.status))
+    return {"status":update.status}
 
 
 @api.post("/tarms/import")

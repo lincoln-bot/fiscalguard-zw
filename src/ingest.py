@@ -224,7 +224,7 @@ class Ledger:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT * FROM invoices WHERE id=? AND workspace=? AND state='FLAGGED' AND revision=?",
+                "SELECT * FROM invoices WHERE id=? AND workspace=? AND state IN ('FLAGGED','APPROVED','MANUALLY_APPROVED') AND revision=?",
                 (id, self.workspace, revision),
             ).fetchone()
             if not row:

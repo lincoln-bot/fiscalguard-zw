@@ -1,3 +1,5 @@
+import { trace } from "./workflow";
+import { useRef, useLayoutEffect } from "react";
 import { Admin } from "./Access";
 import { useContext, useEffect, useState, type FormEvent } from "react";
 import {
@@ -13,12 +15,14 @@ import type { Panel, Task } from "./Dialog";
 
 type Props = {
   item: QueueItem;
+  nextItem?: QueueItem;
   run: Task;
-  refresh: (period: string, message: string) => void;
+  refresh: (period: string, message: string, next?: Panel) => void;
   open: (panel: Panel) => void;
 };
 
 export function Preview({ id }: { id: number | string }) {
+  const [zoom, setZoom] = useState(100);
   const [src, setSrc] = useState("");
   useEffect(() => {
     let active = true,
@@ -43,14 +47,36 @@ export function Preview({ id }: { id: number | string }) {
   return src === "error" ? (
     <p role="alert">Preview unavailable</p>
   ) : (
-    <a href={src} target="_blank" rel="noreferrer">
-      <img src={src} alt="Original receipt" />
-      Open full size
-    </a>
+    <div>
+      <label>
+        Zoom {zoom}%{" "}
+        <input
+          aria-label="Receipt zoom"
+          type="range"
+          min="75"
+          max="350"
+          step="25"
+          value={zoom}
+          onChange={(e) => setZoom(Number(e.target.value))}
+        />
+      </label>
+      <div style={{ overflow: "auto", maxHeight: "65vh" }}>
+        <a href={src} target="_blank" rel="noreferrer">
+          <img
+            style={{ width: zoom + "%", maxWidth: "none" }}
+            src={src}
+            alt="Original receipt"
+          />
+          Open full size
+        </a>
+      </div>
+    </div>
   );
 }
 
-function Draft({ item }: { item: QueueItem }) {
+function Draft({ item, record }: { item: QueueItem; record: Run }) {
+  const [status, setStatus] = useState(record.supplier_status ?? "Draft");
+  const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const request =
     item.next_action === "Message supplier"
@@ -71,7 +97,7 @@ function Draft({ item }: { item: QueueItem }) {
   return (
     <div className="draft">
       <label>
-        Supplier message
+        Ask supplier to fix
         <textarea readOnly rows={5} value={text} />
       </label>
       <button
@@ -87,16 +113,47 @@ function Draft({ item }: { item: QueueItem }) {
       >
         {copied ? "Copied" : "Copy message"}
       </button>
+      <a
+        target="_blank"
+        rel="noreferrer"
+        href={"https://wa.me/?text=" + encodeURIComponent(text)}
+      >
+        Open in WhatsApp
+      </a>
+      <label>
+        Follow-up status
+        <select
+          value={status}
+          onChange={async (e) => {
+            const status = e.target.value;
+            try {
+              await json(
+                "ledger/" + item.invoice_id + "/follow-up",
+                JSON.stringify({ status }),
+              );
+              setStatus(status);
+              setError("");
+            } catch (e) {
+              setError(String(e));
+            }
+          }}
+        >
+          {["Draft", "Sent", "Received", "Resolved"].map((s) => (
+            <option key={s}>{s}</option>
+          ))}
+        </select>
+      </label>
+      {error && <p role="alert">{error}</p>}
     </div>
   );
 }
 
-export function Receipt({ item, open, run, refresh }: Props) {
+export function Receipt({ item, nextItem, open, run, refresh }: Props) {
   const [record, setRecord] = useState<Run>();
   const [error, setError] = useState("");
   const id = item.invoice_id;
   useEffect(() => {
-    if (id === null || item.category !== "Needs review") return;
+    if (id === null) return;
     json<Run>("ledger/" + id)
       .then(setRecord)
       .catch((e) => setError(e.message));
@@ -155,9 +212,12 @@ export function Receipt({ item, open, run, refresh }: Props) {
             </button>
           </>
         )}
-        {["Message supplier", "Request new invoice"].includes(
-          item.next_action,
-        ) && <Draft item={item} />}
+        {record && item.category !== "Ready to claim" && (
+          <Draft item={item} record={record} />
+        )}
+        {id !== null && !record && !error && (
+          <p role="status">Loading details…</p>
+        )}
         {item.category !== "Needs review" && item.next_action === "Review" && (
           <p>
             Check the invoice number, supplier TIN, currency and VAT against the
@@ -169,8 +229,13 @@ export function Receipt({ item, open, run, refresh }: Props) {
         )}
         {error && <p role="alert">{error}</p>}
         {record &&
-          (record.state === "FLAGGED" ? (
-            <Review record={record} run={run} refresh={refresh} />
+          (record.state !== "REJECTED" ? (
+            <Review
+              nextItem={nextItem}
+              record={record}
+              run={run}
+              refresh={refresh}
+            />
           ) : (
             <p>This receipt has changed. Reload the queue.</p>
           ))}
@@ -205,28 +270,72 @@ const fields: [string, string, ("date" | "number")?][] = [
   ["total_amount", "Total", "number"],
 ];
 
+type DraftLine = Invoice["line_items"][number] & { key: number };
+const drafts = new Map<
+  string,
+  { values: Record<string, string>; lines: DraftLine[] }
+>();
+window.addEventListener("clear-drafts", () => drafts.clear());
+
 function Review({
   record,
+  nextItem,
   run,
   refresh,
 }: {
   record: Run;
+  nextItem?: QueueItem;
   run: Task;
   refresh: Props["refresh"];
 }) {
   const inv = record.extracted;
-  const [lines, setLines] = useState(
-    inv.line_items.map((line, key) => ({ ...line, key })),
+  const draftKey = [
+    localStorage.fiscalWorkspace,
+    record.id,
+    record.revision,
+  ].join("/");
+  const draft = drafts.get(draftKey);
+  const ref = useRef<HTMLFormElement>(null);
+  const [source, setSource] = useState("");
+  useLayoutEffect(() => {
+    if (!draft) return;
+    for (const [name, value] of Object.entries(draft.values)) {
+      const field = ref.current?.elements.namedItem(name);
+      if (
+        field instanceof HTMLInputElement ||
+        field instanceof HTMLSelectElement ||
+        field instanceof HTMLTextAreaElement
+      )
+        field.value = value;
+    }
+  }, []);
+  function remember(next = lines) {
+    if (!ref.current) return;
+    const values: Record<string, string> = {};
+    new FormData(ref.current).forEach((v, k) => {
+      if (typeof v === "string" && k !== "confirmed") values[k] = v;
+    });
+    drafts.set(draftKey, { values, lines: next });
+  }
+  const [lines, updateLines] = useState<DraftLine[]>(
+    draft?.lines ?? inv.line_items.map((line, key) => ({ ...line, key })),
   );
+  function setLines(next: DraftLine[]) {
+    updateLines(next);
+    remember(next);
+  }
   const [reject, setReject] = useState(false);
-  const [reviewer, setReviewer] = useState("");
-  const [reason, setReason] = useState("");
+  const [reviewer, setReviewer] = useState(draft?.values.edited_by ?? "");
+  const [reason, setReason] = useState(draft?.values.reason ?? "");
   const { unlocked, prompt } = useContext(Admin);
   function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!unlocked) return prompt();
     if (!reviewer.trim() || !reason.trim()) return;
-    const form = new FormData(e.currentTarget);
+    const form = new FormData(
+      e.currentTarget,
+      (e.nativeEvent as SubmitEvent).submitter,
+    );
     const edited: Invoice = { ...inv };
     if (!reject) {
       for (const [key, , type] of fields) {
@@ -271,6 +380,7 @@ function Review({
           reason: reason.trim(),
         }),
       );
+      drafts.delete(draftKey);
       refresh(
         result.period,
         reject
@@ -278,12 +388,19 @@ function Review({
           : result.state === "FLAGGED"
             ? "Changes saved. Receipt still needs review."
             : "Passed checks. TaRMS match recalculated.",
+        form.has("next") ? nextItem : undefined,
       );
     });
   }
   return (
-    <form className="review-form" onSubmit={save}>
-      <h3>Review flagged fields</h3>
+    <form
+      ref={ref}
+      className="review-form"
+      onInput={() => remember()}
+      onSubmit={save}
+    >
+      {draft && <small>Unsaved changes kept in this tab</small>}
+      <h3>Check receipt fields</h3>
       <ul>
         {record.validation.failure_reasons.map((r) => (
           <li key={r}>{r}</li>
@@ -341,7 +458,24 @@ function Review({
             </label>
           ))}
           {fields.map(([key, title, type]) => (
-            <label key={key}>
+            <label
+              key={key}
+              className={
+                inv.field_confidence &&
+                inv.field_confidence[key] < 0.85 &&
+                (inv[key] != null ||
+                  [
+                    "vat_amount",
+                    "subtotal",
+                    "total_amount",
+                    "device_id",
+                    "invoice_date",
+                    "invoice_number",
+                  ].includes(key))
+                  ? "uncertain"
+                  : ""
+              }
+            >
               {title}
               {inv.field_confidence?.[key] != null &&
                 inv[key] != null &&
@@ -352,6 +486,7 @@ function Review({
                 )}
               <input
                 name={key}
+                onFocus={() => setSource(key)}
                 type={type || "text"}
                 step="any"
                 defaultValue={String(inv[key] ?? "")}
@@ -359,6 +494,26 @@ function Review({
                   key,
                 )}
               />
+              {source === key && (
+                <small role="status">
+                  {trace(inv.raw_text ?? "", key, inv[key])}
+                </small>
+              )}
+              {record.suggestions?.[key] && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    const f = ref.current?.elements.namedItem(
+                      key,
+                    ) as HTMLInputElement;
+                    f.value = record.suggestions![key];
+                    remember();
+                  }}
+                >
+                  Use prior correction · {record.suggestions[key]}
+                </button>
+              )}
             </label>
           ))}
         </div>
@@ -408,7 +563,16 @@ function Review({
         ))}
         <h3>Line items and adjustments</h3>
         {lines.map((line) => (
-          <div key={line.key} className="line">
+          <div
+            key={line.key}
+            className="line"
+            onFocus={() => setSource("line" + line.key)}
+          >
+            {source === "line" + line.key && (
+              <small>
+                {trace(inv.raw_text ?? "", "line", line.description)}
+              </small>
+            )}
             <label>
               Description
               <input
@@ -535,6 +699,11 @@ function Review({
       >
         {reject ? "Reject receipt" : "Save & revalidate"}
       </button>
+      {unlocked && !reject && nextItem && (
+        <button name="next" type="submit" value="1">
+          Save and go to next
+        </button>
+      )}
     </form>
   );
 }

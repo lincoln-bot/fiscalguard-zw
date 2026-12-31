@@ -1697,3 +1697,76 @@ dialog [role="status"] {
     width: 60px;
   }
 }
+
+/* Work queue and receipt controls */
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+}
+.tools select {
+  max-width: min(52vw, 260px);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 8px;
+}
+summary {
+  cursor: pointer;
+  color: var(--lime);
+  padding-block: 10px;
+}
+.draft a {
+  display: inline-block;
+  margin: 12px;
+  color: var(--lime);
+}
+.uncertain input {
+  border-color: var(--amber) !important;
+}
+.uncertain small {
+  color: #fbd687;
+}
+:focus-visible {
+  outline: 3px solid var(--lime);
+  outline-offset: 3px;
+}
+button,
+select,
+input:not([type="checkbox"]),
+summary {
+  min-height: 44px;
+}
+.upload-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 780px) {
+  .receipt aside {
+    grid-row: 1;
+    position: static;
+    max-height: 45vh;
+  }
+  .tools {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  dialog input,
+  dialog select {
+    font-size: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
