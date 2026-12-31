@@ -198,7 +198,7 @@ def period_report(store, period, schedule=None):
         category = item["category"]
         counts[category] += 1
         currency = item["currency"]
-        if currency in zero:
+        if currency in zero and item["vat_amount"] is not None:
             amount = Decimal(str(item["vat_amount"]))
             if category == "Ready to claim" and item.get("claim_amount") is not None:
                 amount = Decimal(item["claim_amount"])

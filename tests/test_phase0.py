@@ -35,14 +35,12 @@ def test_exclusive_and_wrong_tax_control(invoice):
     assert validate_invoice(invoice).math_check == "INVALID"
 
 
-@gap("Gross unit price treated as net")
 def test_inclusive(invoice):
     invoice.subtotal, invoice.vat_amount, invoice.total_amount = 8.66, 1.34, 10
     result = validate_invoice(invoice)
     assert result.math_check == "VALID", result.failure_reasons
 
 
-@gap("Per-line cent rounding differs from aggregate")
 def test_line_rounding(invoice):
     invoice.line_items = [
         LineItem(description=item, quantity=1, unit_price=.04, total=.04)
@@ -52,14 +50,12 @@ def test_line_rounding(invoice):
     assert validate_invoice(invoice).math_check == "VALID"
 
 
-@gap("Printed tax breakdown disappears")
 def test_tax_table():
     data = offline("VAT SUMMARY\nRate Net VAT Gross\n15.5% 8.66 1.34 10.00").model_dump()
     assert any("1.34" in str(value) for value in data.values())
 
 
 @pytest.mark.parametrize("label", ["Line discount", "Bill discount", "Rounding"])
-@gap("Negative adjustments rejected on ordinary sales")
 def test_adjustment(invoice, label):
     data = invoice.model_dump()
     data["line_items"].append(dict(description=label, quantity=1, unit_price=-.01, total=-.01))
@@ -70,19 +66,16 @@ def test_adjustment(invoice, label):
 
 
 @pytest.mark.parametrize("label", ["Service charge", "Levy", "Tip", "Deposit"])
-@gap("Labelled amounts dropped")
 def test_charge(label):
     parsed = offline(f"Example\n{label}: 3.27")
     assert "3.27" in str(parsed.model_dump())
 
 
 @pytest.mark.parametrize("label", ["Cash USD", "Card ZWG", "Change"])
-@gap("Payment rows treated as goods")
 def test_tender(label):
     assert not offline(f"Example\n{label} 1 10.00 10.00").line_items
 
 
-@gap("Global number compared with daily counter")
 def test_distinct_numbers(invoice):
     invoice.qr_payload_raw = "https://fdms.zimra.co.zw/0000001234020120260000000042" + "ABCD"*4
     result = validate_invoice(invoice)
@@ -90,7 +83,6 @@ def test_distinct_numbers(invoice):
     assert invoice.model_dump().get("receipt_global_no") == 42
 
 
-@gap("Specification example not recognized")
 def test_spec_example():
     url = "https://invoice.zimra.co.zw/0000000322040420230000001332C10B0476B3B14678"
     assert parse_fdms_qr(url) == (322, 1332)
@@ -98,8 +90,8 @@ def test_spec_example():
 
 @pytest.mark.parametrize("field,label,value", [
     ("supplier_vat_number", "Supplier VAT No", "TEST-S"),
-    pytest.param("buyer_vat_number", "Buyer VAT No", "TEST-B", marks=gap("Buyer VAT")),
-    pytest.param("buyer_address", "Buyer Address", "Example Street", marks=gap("Address")),
+    pytest.param("buyer_vat_number", "Buyer VAT No", "TEST-B"),
+    pytest.param("buyer_address", "Buyer Address", "Example Street"),
 ])
 def test_details(field, label, value):
     assert offline(f"Example\n{label}: {value}").model_dump().get(field) == value
@@ -124,7 +116,6 @@ def test_slip(field, expected):
 
 
 @pytest.mark.parametrize("field", ["subtotal", "vat_amount", "total_amount"])
-@gap("Unknown amounts become zero")
 def test_unknown(field):
     assert getattr(offline("Example"), field) is None
 
@@ -173,7 +164,6 @@ def test_raw_review():
     assert "Cashier: SAMPLE" in str(offline("Example\nCashier: SAMPLE").model_dump())
 
 
-@gap("Missing VAT can pass as printed zero")
 def test_omitted_vat_review(invoice):
     text = f"""Example
 Buyer: Sample

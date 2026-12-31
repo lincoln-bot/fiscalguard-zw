@@ -236,6 +236,8 @@ class Ledger:
                 inv = ExtractedInvoice.model_validate(edited.model_dump())
                 original = ExtractedInvoice.model_validate_json(extracted)
                 inv.qr_payload_raw = original.qr_payload_raw
+                if inv.receipt_global_no is None and inv.qr_payload_raw:
+                    inv.receipt_global_no = original.receipt_global_no
                 inv.confidence_score = original.confidence_score
                 before = original.model_dump()
                 for field, value in inv.model_dump().items():

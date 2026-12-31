@@ -74,9 +74,12 @@ def compare(source, data, filename, period, receipts):
             status = "Ambiguous reference"
         else:
             inv = candidates[0]
-            total = Decimal(str(signed_amount(inv, "total_amount")))
+            value = signed_amount(inv, "total_amount")
+            total = Decimal(str(value)) if value is not None else ""
             receipt_currency = inv["currency"]
-            if currency != receipt_currency:
+            if value is None:
+                status = "Missing receipt total"
+            elif currency != receipt_currency:
                 status = "Currency differs"
             elif total != (-amount if source == "bank" else amount):
                 status = "Amount differs"

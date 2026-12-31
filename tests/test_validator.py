@@ -295,7 +295,17 @@ def test_gemini_invoice_request_and_response(monkeypatch):
     for key in ("additionalProperties", "additional_properties", "$ref", "$defs"):
         assert f'"{key}":' not in serialized
     assert isinstance(result, ExtractedInvoice)
-    assert result.model_dump() == {**invoice, "supplier_vat_number": None}
+    assert result.model_dump() == {
+        **invoice,
+        "supplier_vat_number": None,
+        "buyer_address": None,
+        "buyer_vat_number": None,
+        "buyer_registered": None,
+        "full_tax_invoice": None,
+        "receipt_global_no": None,
+        "tax_table": None,
+        "payments": None,
+    }
 
 
 @pytest.mark.parametrize("total", [41.70, 41.75, 41.80])

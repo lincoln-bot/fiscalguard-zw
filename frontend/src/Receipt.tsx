@@ -189,13 +189,16 @@ const fields: [string, string, ("date" | "number")?][] = [
   ["supplier_vat_number", "Supplier VAT number"],
   ["supplier_tin", "Supplier TIN"],
   ["buyer_name", "Buyer"],
+  ["buyer_address", "Buyer address"],
+  ["buyer_vat_number", "Buyer VAT number"],
   ["buyer_tin", "Buyer TIN"],
   ["invoice_number", "Invoice number"],
   ["invoice_date", "Invoice date", "date"],
   ["device_id", "Device ID"],
   ["verification_code", "Verification code"],
   ["fiscal_day", "Fiscal day", "number"],
-  ["receipt_counter", "Receipt counter", "number"],
+  ["receipt_counter", "Daily receipt counter", "number"],
+  ["receipt_global_no", "Global receipt number", "number"],
   ["currency", "Currency"],
   ["subtotal", "Subtotal", "number"],
   ["vat_amount", "VAT", "number"],
@@ -232,12 +235,28 @@ function Review({
         edited[key] =
           type === "number" ? (value ? Number(value) : null) : value;
       }
+      for (const key of ["full_tax_invoice", "buyer_registered"]) {
+        const value = form.get(key);
+        edited[key] = value ? value === "yes" : null;
+      }
+      const numeric = (name: string) =>
+        form.get(name) ? Number(form.get(name)) : null;
+      if (inv.tax_table) {
+        edited.tax_table = inv.tax_table.map((row, i) => ({
+          ...row,
+          rate: numeric("rate" + i),
+          net: numeric("net" + i),
+          vat: numeric("vat" + i),
+          gross: numeric("gross" + i),
+          tax: String(form.get("classification" + i) || "") || null,
+        }));
+      }
       edited.document_type = form.get("document_type");
       edited.line_items = lines.map(({ key }) => ({
         description: String(form.get("description" + key)),
-        quantity: Number(form.get("quantity" + key)),
-        unit_price: Number(form.get("price" + key)),
-        total: Number(form.get("total" + key)),
+        quantity: numeric("quantity" + key),
+        unit_price: numeric("price" + key),
+        total: numeric("total" + key),
         tax: String(form.get("tax" + key)),
       }));
     }
@@ -283,6 +302,22 @@ function Review({
           </select>
         </label>
         <div className="fields">
+          {[
+            ["full_tax_invoice", "Full tax invoice requirements apply"],
+            ["buyer_registered", "Buyer registered for VAT"],
+          ].map(([key, label]) => (
+            <label key={key}>
+              {label}
+              <select
+                name={key}
+                defaultValue={inv[key] == null ? "" : inv[key] ? "yes" : "no"}
+              >
+                <option value="">Unknown</option>
+                <option value="yes">Yes</option>
+                <option value="no">No</option>
+              </select>
+            </label>
+          ))}
           {fields.map(([key, title, type]) => (
             <label key={key}>
               {title}
@@ -298,7 +333,51 @@ function Review({
             </label>
           ))}
         </div>
-        <h3>Line items</h3>
+        {inv.tax_table?.length ? (
+          <section>
+            <h3>Printed tax table</h3>
+            {inv.tax_table.map((row, i) => (
+              <div key={i} className="fields">
+                <label>
+                  Classification
+                  <select
+                    name={"classification" + i}
+                    defaultValue={row.tax ?? ""}
+                  >
+                    <option value="">Use printed rate</option>
+                    <option value="standard">Standard</option>
+                    <option value="zero_rated">Zero-rated</option>
+                    <option value="exempt">Exempt</option>
+                  </select>
+                </label>
+                {(["rate", "net", "vat", "gross"] as const).map((key) => (
+                  <label key={key}>
+                    {
+                      {
+                        rate: "Rate (%)",
+                        net: "Net",
+                        vat: "VAT",
+                        gross: "Gross",
+                      }[key]
+                    }
+                    <input
+                      name={key + i}
+                      type="number"
+                      step="any"
+                      defaultValue={row[key] ?? ""}
+                    />
+                  </label>
+                ))}
+              </div>
+            ))}
+          </section>
+        ) : null}
+        {inv.payments?.map((p, i) => (
+          <p key={i}>
+            {p.description} {p.currency} {p.amount ?? "—"}
+          </p>
+        ))}
+        <h3>Line items and adjustments</h3>
         {lines.map((line) => (
           <div key={line.key} className="line">
             <label>
@@ -316,8 +395,8 @@ function Review({
                   name={"quantity" + line.key}
                   type="number"
                   step="any"
-                  defaultValue={line.quantity}
-                  required
+                  defaultValue={line.quantity ?? ""}
+                  required={line.quantity != null || line.unit_price != null}
                 />
               </label>
               <label>
@@ -326,8 +405,8 @@ function Review({
                   name={"price" + line.key}
                   type="number"
                   step="any"
-                  defaultValue={line.unit_price}
-                  required
+                  defaultValue={line.unit_price ?? ""}
+                  required={line.quantity != null || line.unit_price != null}
                 />
               </label>
               <label>
@@ -336,7 +415,7 @@ function Review({
                   name={"total" + line.key}
                   type="number"
                   step="any"
-                  defaultValue={line.total}
+                  defaultValue={line.total ?? ""}
                   required
                 />
               </label>
@@ -344,13 +423,17 @@ function Review({
                 Tax
                 <select
                   name={"tax" + line.key}
-                  defaultValue={line.tax === "zero" ? "" : line.tax}
+                  defaultValue={
+                    ["zero", "unknown"].includes(line.tax) ? "" : line.tax
+                  }
                   required
                 >
                   <option value="">Select tax</option>
                   <option value="standard">Standard</option>
                   <option value="zero_rated">Zero-rated</option>
                   <option value="exempt">Exempt</option>
+                  <option value="rounding">Rounding adjustment</option>
+                  <option value="outside_vat">Outside VAT subtotal</option>
                 </select>
               </label>
             </div>
@@ -371,8 +454,8 @@ function Review({
                 key: (lines.at(-1)?.key ?? -1) + 1,
                 description: "",
                 quantity: 1,
-                unit_price: 0,
-                total: 0,
+                unit_price: null,
+                total: null,
                 tax: "standard",
               },
             ])

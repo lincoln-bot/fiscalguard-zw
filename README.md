@@ -1,10 +1,5 @@
 # 🛡️ FiscalGuard ZW
 
-## Phase 0 audit
-
-[Findings, source checks and reproduction steps](docs/phase-0.md). Use synthetic data only. Anonymous workspace reads and local approval with missing VAT are reproducible. Run `pytest -q tests/test_phase0.py --runxfail` to show the known failures.
-
-
 **FiscalGuard ZW helps Zimbabwean finance teams reconcile supplier receipts against a monthly TaRMS input tax schedule.** The Accountant Work Queue separates USD and ZiG, highlights missing fiscal details and shows the next action for each invoice.
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB)
@@ -102,14 +97,35 @@ sequenceDiagram
     end
 ```
 
+## Phase 1 validation
+
+Use synthetic data only. [Phase 0](docs/phase-0.md) records the original failures and source checks. Anonymous workspace reads remain open pending Phase 5. This application performs local checks against uploaded documents and imported schedules. It has no live FDMS or TaRMS connection.
+
+### Checking a receipt
+
+- **Unit prices.** For a 2026 invoice, two units at 5.00 with a printed total of 10.00 can reconcile to 8.66 net and 1.34 VAT. If the prices are exclusive, 10.00 net plus 1.55 VAT reconciles to 11.55. A gross subtotal requires the printed line sum and final total to support that reading. Stored amounts are never rewritten by the comparison.
+- **Printed tax rows.** The offline reader accepts separate rows in rate, net, VAT and optional gross order, for example `15.5% 8.66 1.34 10.00`. Reviewers can correct those values. Rows drive the comparison to invoice totals. Each row is also checked against its own group of lines, invoice-date rate and printed gross. Incomplete, duplicated, ambiguous and contradictory rows require review. Use separate zero-rated and exempt classifications when both occur.
+- **Rounding.** The local screen uses decimal half-up cents. VAT must match either rounded aggregate tax or the sum of individually rounded taxes. A line can contribute up to half a cent of rounding before summation. For example, two 0.04 standard lines in 2026 can show 0.02 line-rounded VAT or 0.01 aggregate VAT. When a table is present the invoice VAT must match the printed table exactly. Ordinary standard-only receipts without a table retain the existing 0.10 line extension and 0.02 subtotal and total margins. Mixed and table checks use exact cents. These margins are product settings, not ZIMRA allowances.
+- **Adjustments.** Keep signed line or bill discounts as separate rows in the relevant tax group. A mixed bill discount needs a printed or reviewed allocation. Service charges, levies, tips and deposits need an explicit classification. Use “Outside VAT subtotal” only for a separately identified amount added after the VAT subtotal. Signed rounding adjustments apply to the final total. Unclear classifications and unsigned discounts require review. No tax treatment is inferred from a supplier name.
+- **Tender.** Recognised cash, card, payment and change rows are recorded separately from goods. Multiple currencies are preserved. Payment values do not set the invoice currency or change VAT. The app does not derive an exchange rate or verify settlement.
+- **Missing amounts.** Unknowns remain null and require review, including exempt receipts with no printed VAT. Known zero remains distinct. Dashboard sums omit unknown values while retaining review counts. Reprocess older scans to apply new checks. No automatic historical revalidation is performed.
+
+### Fiscal identifiers and applicability
+
+[ZIMRA FDMS API specification v7.2, §11 and getConfig](https://zimra.co.zw/downloads/category/9-domestic-taxes?download=3807:fiscalisation-api-documentation) uses a configured QR URL and the global receipt number. The daily counter stays separate for duplicate detection and existing schedule matching. The parser recognises HTTPS links on the [Notice 80 of 2024](https://zimra.co.zw/public-notices?download=4107) portal host `fdms.zimra.co.zw` and the specification example host `invoice.zimra.co.zw`. It never follows them. Neither the exhaustive current host list nor the live configuration was verified.
+
+[VAT Act s.20(4)](https://zimlii.org/akn/zw/act/2002/12/eng@2019-02-20) and [Notice 30 of 2025](https://zimra.co.zw/public-notices?download=4340:public-notice-30-of-2025-buyer-details-on-fdms-fiscal-tax-invoice) inform the full tax invoice checks. Confirm applicability and buyer VAT registration in review. A standalone “Tax Invoice” or “Fiscal Tax Invoice” heading sets the full-invoice flag in offline extraction. When applicable, supplier VAT registration and buyer address are required. Buyer VAT is checked for a known registered buyer on a tax invoice unless explicitly out of scope. The buyer TIN is not proof of registration. Legacy records with unknown applicability do not trigger the new full-invoice checks automatically. Current amendments, exceptions, registration status and individual adjustment treatments require confirmation. A local pass does not establish claim eligibility.
+
+Run `pytest -q tests/test_phase0.py tests/test_phase1.py` for the focused checks. Strict expected failures remain for later scanning and access-control work. Use `--runxfail` to reproduce those gaps.
+
 ## Engineering decisions
 
 | Decision | Implementation |
 | --- | --- |
 | Separate transcription from validation | [The extractor](src/extractor.py) replaces any model-supplied QR value with the local `pyzbar` result. [Pydantic v2](src/schemas.py) rejects unexpected fields and invalid types. [Python rules](src/validator.py) recompute amounts with `Decimal` and half-up cent rounding. |
-| Screen fiscal identifiers | Check supplier TIN, device ID, fiscal day, receipt counter and verification code. All documents require the buyer name and workspace TIN. A valid FDMS QR matching the date, device and counter can stand in for an absent verification code. |
+| Screen fiscal identifiers | Check supplier TIN, device ID, fiscal day, receipt counter and verification code. All documents require the buyer name and workspace TIN. A valid FDMS QR matching the date, device and any printed global number can stand in for an absent verification code. |
 | Reconcile retail receipts | Map `$`, `US$` and `USD` to USD and `ZiG` or `ZWG` to ZiG. Preserve credit note signs. [TaRMS matching](src/tarms.py) uses supplier TIN and the supplied invoice number or receipt counter. When both identifiers appear, both must agree. |
-| Handle mixed VAT | The [screening profile](src/config.py) uses 15% before 1 January 2026 and 15.5% from that date. Zero-rated and exempt lines contribute no taxable base. VAT must match to the cent. |
+| Handle mixed VAT | The [screening profile](src/config.py) uses 15% before 1 January 2026 and 15.5% from that date. Zero-rated and exempt lines contribute no taxable base. Compare printed VAT per rate using the rounding rules above. |
 | Keep reviewers in control | Low extraction confidence (below 0.85) triggers review. Corrections preserve the original confidence and QR payload. [Revision checks and field history](src/ingest.py) guard against stale edits and record who changed each value and why. |
 | Avoid repeat processing | SQLite reuses identical uploads by workspace and SHA-256. A matching supplier TIN, device ID, fiscal day and receipt counter can also identify a duplicate. Explicit reprocessing keeps the audit history. |
 | Support mobile capture | The [React interface](frontend/src/main.tsx) supports camera capture. For photos over 1.5 MiB, the [client](frontend/src/api.ts) tries a 1,600-pixel JPEG at 85% quality and sends it only if smaller. The installed PWA caches the app shell. Receipt processing and the queue require API connectivity. |

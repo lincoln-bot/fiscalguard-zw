@@ -101,7 +101,12 @@ function ReceiptRow({
           "—"
         ) : (
           <>
-            {item.currency} {money(item.vat_amount ?? Number(item.tarms_vat))}
+            {item.currency}{" "}
+            {item.vat_amount !== null
+              ? money(item.vat_amount)
+              : only && item.tarms_vat !== null
+                ? money(Number(item.tarms_vat))
+                : "—"}
           </>
         )}
         {only && !reconcile && <small>TaRMS only</small>}

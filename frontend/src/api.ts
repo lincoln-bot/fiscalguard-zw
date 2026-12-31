@@ -1,8 +1,8 @@
 export type Item = {
   description: string;
-  quantity: number;
-  unit_price: number;
-  total: number;
+  quantity: number | null;
+  unit_price: number | null;
+  total: number | null;
   tax: string;
 };
 export type Invoice = {
@@ -10,10 +10,22 @@ export type Invoice = {
   invoice_number: string;
   invoice_date: string;
   currency: string;
-  total_amount: number;
-  vat_amount: number;
-  subtotal: number;
+  total_amount: number | null;
+  vat_amount: number | null;
+  subtotal: number | null;
   line_items: Item[];
+  tax_table?:
+    | {
+        rate: number | null;
+        tax: string | null;
+        net: number | null;
+        vat: number | null;
+        gross: number | null;
+      }[]
+    | null;
+  payments?:
+    | { description: string; amount: number | null; currency: string | null }[]
+    | null;
   confidence_score: number;
   qr_payload_raw: string | null;
   [key: string]: unknown;

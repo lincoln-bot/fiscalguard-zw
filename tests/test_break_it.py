@@ -210,7 +210,7 @@ def test_spoofed_qr_cannot_verify(payload):
 
 
 @pytest.mark.parametrize(
-    "field,value", [("device_id", "1235"), ("receipt_counter", 43)]
+    "field,value", [("device_id", "1235"), ("receipt_global_no", 43)]
 )
 def test_qr_requires_printed_match_even_with_printed_code(field, value):
     inv = invoice(qr_payload_raw=QR, verification_code=None)
@@ -459,7 +459,7 @@ def evaluate_batch():
                     "qr_payload_raw": "https://example.com/menu",
                 },
                 {"qr_payload_raw": QR, "device_id": "001235"},
-                {"qr_payload_raw": QR, "receipt_counter": 41},
+                {"qr_payload_raw": QR, "receipt_global_no": 41},
                 {"confidence_score": 0},
                 {"total_amount": 200},
                 {"line_items": []},

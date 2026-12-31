@@ -12,6 +12,9 @@ from src.config import (
     vat_rate,
 )
 from src.schemas import (
+    ADJUSTMENT,
+    CHARGE,
+    PAYMENT,
     AuditSummary,
     ExtractedInvoice,
     ValidationResult,
@@ -47,7 +50,7 @@ def valid_field(field: str, value: object) -> bool:
 # FDMS verification links contain a padded device, DDMMYYYY, padded receipt
 # number and 16 hexadecimal verification characters. Never follow the URL.
 FDMS_QR = re.compile(
-    r"https://fdms\.zimra\.co\.zw/([0-9]{10})([0-9]{8})([0-9]{10})([a-f0-9]{16})",
+    r"https://(?:fdms|invoice)\.zimra\.co\.zw/([0-9]{10})([0-9]{8})([0-9]{10})([a-f0-9]{16})",
     re.IGNORECASE | re.ASCII,
 )
 
@@ -60,8 +63,8 @@ def parse_fdms_qr(payload: str) -> tuple[int, int] | None:
         datetime.strptime(match[2], "%d%m%Y")
     except ValueError:
         return None
-    device, counter = int(match[1]), int(match[3])
-    return (device, counter) if device > 1 and counter else None
+    device, global_no = int(match[1]), int(match[3])
+    return (device, global_no) if device > 1 and global_no else None
 
 
 def fiscal_errors(inv: ExtractedInvoice) -> list[str]:
@@ -73,14 +76,21 @@ def fiscal_errors(inv: ExtractedInvoice) -> list[str]:
     if ids:
         if not valid_field("device_id", inv.device_id) or ids[0] != int(inv.device_id):
             errors.append("QR device id does not match the printed receipt.")
-        if ids[1] != inv.receipt_counter:
-            errors.append("QR receipt counter does not match the printed receipt.")
+        if inv.receipt_global_no is None:
+            inv.receipt_global_no = ids[1]
+        elif ids[1] != inv.receipt_global_no:
+            errors.append("QR receipt global no does not match the printed receipt.")
         match = FDMS_QR.fullmatch(qr)
         if datetime.strptime(match[2], "%d%m%Y").date().isoformat() != inv.invoice_date:
             errors.append("QR date does not match the printed receipt.")
         code = re.sub(r"[ -]", "", inv.verification_code or "")
         if code and code.upper() != match[4].upper():
             errors.append("QR verification code does not match the printed receipt.")
+    if (
+        inv.receipt_global_no is not None
+        and not 1 <= inv.receipt_global_no <= 9999999999
+    ):
+        errors.append("Invalid receipt global number.")
     matching_qr = ids is not None and not errors
     for field in REQUIRED_FDMS_FIELDS:
         if field == "verification_code" and matching_qr and not inv.verification_code:
@@ -166,6 +176,61 @@ def audit_summary(
     )
 
 
+def _standard_amounts(lines, printed, target_net, target_vat, rate):
+    """Accept aggregate or demonstrated per-line rounding, never a flat VAT margin."""
+    aggregate = cents(printed * rate)
+    by_line = sum((cents(value * rate) for value in lines), Decimal(0))
+    gross_tax = cents(printed * rate / (1 + rate))
+    gross_lines = sum((cents(value * rate / (1 + rate)) for value in lines), Decimal(0))
+    if (
+        target_net != printed
+        and target_net + target_vat == printed
+        and target_vat in (gross_tax, gross_lines)
+    ):
+        return target_net, target_vat
+    return printed, by_line if target_vat == by_line else aggregate
+
+
+def _printed_table(rows, groups, rate, sign, errors, check):
+    """Compare each printed rate to goods, then use the table for invoice totals."""
+    seen = set()
+    standard_net = standard_tax = Decimal(0)
+    for row in rows:
+        pct = dec(row.rate) if row.rate is not None else None
+        kind = row.tax
+        if not kind and pct == rate * 100:
+            kind = "standard"
+        if not kind and pct == 0:
+            choices = [k for k in ("zero_rated", "exempt") if groups[k]]
+            if len(choices) == 1:
+                kind = choices[0]
+        if not kind or kind in seen or not groups[kind]:
+            errors.append("Ambiguous, duplicate or unmatched printed tax row.")
+            continue
+        seen.add(kind)
+        if pct is not None and pct != (rate * 100 if kind == "standard" else 0):
+            errors.append(f"Unexpected printed rate for {kind}.")
+        if row.net is None or row.vat is None:
+            errors.append(f"Incomplete {kind} tax row.")
+            continue
+        net, vat = sign * dec(row.net), sign * dec(row.vat)
+        if row.gross is not None:
+            check(f"{kind} gross", sign * dec(row.gross), net + vat, 0)
+        amounts = groups[kind]
+        printed = sum(amounts, Decimal(0))
+        if kind == "standard":
+            standard_net, standard_tax = net, vat
+            expected, tax = _standard_amounts(amounts, printed, net, vat, rate)
+            check("Tax table base", net, expected, 0)
+            check("Tax table VAT", vat, tax, 0)
+        else:
+            check(f"{kind} base", net, printed, 0)
+            check(f"{kind} VAT", vat, Decimal(0), 0)
+    if any(lines and key not in seen for key, lines in groups.items()):
+        errors.append("Printed tax table does not cover every tax classification.")
+    return standard_net, standard_tax
+
+
 def validate_invoice(
     inv: ExtractedInvoice, *, buyer_tin=None, confirmed=False, unsupported_device=False
 ) -> ValidationResult:
@@ -192,6 +257,18 @@ def validate_invoice(
 
         elif buyer_tin and inv.buyer_tin != buyer_tin:
             errors.append("Buyer TIN does not match this workspace.")
+    if inv.document_type == "TAX_INVOICE" and inv.full_tax_invoice is True:
+        if not inv.supplier_vat_number:
+            errors.append("Missing supplier VAT number on full tax invoice.")
+        if not inv.buyer_address:
+            errors.append("Missing buyer address on full tax invoice.")
+    if (
+        inv.document_type == "TAX_INVOICE"
+        and inv.full_tax_invoice is not False
+        and inv.buyer_registered
+        and not inv.buyer_vat_number
+    ):
+        errors.append("Missing VAT number for registered buyer.")
     if unsupported_device:
         errors.append(
             "Missing device ID on the original scan. Request a replacement or rescan with a matching QR."
@@ -221,47 +298,103 @@ def validate_invoice(
     # An unreadable date must never produce an approval.
     rate = vat_rate(issued) if issued else Decimal(0)
     credit = inv.document_type == "CREDIT_NOTE"
-    sign = -1 if credit and inv.subtotal < 0 else 1
-    subtotal, vat = dec(inv.subtotal), dec(inv.vat_amount)
-    net = taxable = printed = printed_taxable = Decimal(0)
-    reduced = any(item.tax in ("zero_rated", "exempt") for item in inv.line_items)
+    missing = [
+        key
+        for key in ("subtotal", "vat_amount", "total_amount")
+        if getattr(inv, key) is None
+    ]
     for i, item in enumerate(inv.line_items, 1):
-        if item.tax not in ("standard", "zero_rated", "exempt"):
-            errors.append(f"Line {i} needs an explicit tax classification.")
-        # Credit notes may print positive unit prices and negative document totals.
+        if item.total is None or (
+            not item.amount_only and (item.unit_price is None or item.quantity is None)
+        ):
+            missing.append(f"line {i} amount")
+    if missing:
+        errors.append("Missing " + ", ".join(missing) + ". Review the printed amounts.")
+        return ValidationResult(
+            audit_summary=audit_summary(inv, errors),
+            status="FLAGGED",
+            failure_reasons=errors,
+            math_check="INVALID",
+            math_discrepancy=None,
+        )
+
+    sign = -1 if credit and inv.subtotal < 0 else 1
+    subtotal, vat = sign * dec(inv.subtotal), sign * dec(inv.vat_amount)
+    reduced = any(item.tax in ("zero_rated", "exempt") for item in inv.line_items)
+    groups = {"standard": [], "zero_rated": [], "exempt": []}
+    extras = Decimal(0)
+    for i, item in enumerate(inv.line_items, 1):
         actual = dec(item.total)
-        base = dec(item.quantity) * dec(item.unit_price)
-        if credit:
+        if PAYMENT.fullmatch(item.description):
+            errors.append(f"Line {i} is a payment. Record it separately.")
+            continue
+        if item.tax in ("outside_vat", "rounding") and not CHARGE.fullmatch(
+            item.description
+        ):
+            errors.append(f"Line {i} is not a recognised adjustment.")
+        if item.tax == "rounding" and not item.description.lower().startswith(
+            "rounding"
+        ):
+            errors.append(f"Line {i} is not a rounding adjustment.")
+        if (
+            ADJUSTMENT.match(item.description)
+            and "discount" in item.description.lower()
+            and actual > 0
+        ):
+            errors.append(f"Line {i} has an unsigned discount. Confirm its sign.")
+        base = actual if item.amount_only else dec(item.quantity) * dec(item.unit_price)
+        if credit and not ADJUSTMENT.match(item.description):
             actual, base = abs(actual), abs(base)
-        gross = cents(base * (1 + rate))
-        base = cents(base)
-        inclusive = item.tax == "standard" and abs(actual - gross) < abs(actual - base)
+        gross, base = cents(base * (1 + rate)), cents(base)
+        extended = item.tax == "standard" and abs(actual - gross) < abs(actual - base)
         check(
             f"Line {i}",
             actual,
-            gross if inclusive else base,
-            0 if reduced else LINE_TOLERANCE,
+            gross if extended else base,
+            0 if reduced or inv.tax_table else LINE_TOLERANCE,
         )
-        line_net = base if inclusive else actual
-        printed += actual
-        net += line_net
-        if item.tax == "standard":
-            printed_taxable += actual
-            taxable += line_net
-    # Some POS subtotals sum the printed lines, others exclude embedded VAT.
-    if abs(subtotal - sign * printed) < abs(subtotal - sign * net):
-        net, taxable = printed, printed_taxable
-    check("Subtotal", inv.subtotal, sign * net, 0 if reduced else MATH_TOLERANCE)
-    check("VAT", inv.vat_amount, sign * taxable * rate, 0)
-    if not vat and inv.line_items and not reduced and not cents(taxable * rate):
+        if item.tax in ("rounding", "outside_vat"):
+            extras += actual
+        elif item.tax in groups:
+            groups[item.tax].append(base if extended else actual)
+        else:
+            errors.append(f"Line {i} needs an explicit tax classification.")
+
+    untaxed = sum(groups["zero_rated"] + groups["exempt"], Decimal(0))
+    standard = groups["standard"]
+    printed = sum(standard, Decimal(0))
+    # Evaluate complete net and gross interpretations. Never alter transcription.
+    # A gross subtotal already includes VAT. Require all three printed amounts
+    # to corroborate this convention before removing VAT for the comparison.
+    gross_subtotal = (
+        vat > 0
+        and subtotal == printed + untaxed
+        and sign * dec(inv.total_amount) == subtotal + extras
+    )
+    target = subtotal - untaxed - (vat if gross_subtotal else 0)
+    net, tax = _standard_amounts(standard, printed, target, vat, rate)
+    if inv.tax_table:
+        net, tax = _printed_table(inv.tax_table, groups, rate, sign, errors, check)
+    tolerance = 0 if reduced or inv.tax_table or extras else MATH_TOLERANCE
+    check(
+        "Subtotal",
+        inv.subtotal,
+        sign * (net + untaxed + (tax if gross_subtotal else 0)),
+        tolerance,
+    )
+    check("VAT", inv.vat_amount, sign * tax, 0)
+    if not vat and inv.line_items and not reduced and not cents(printed * rate):
         errors.append("Zero VAT requires explicit zero_rated or exempt lines.")
-    mixed = reduced and 0 < taxable < net
+    mixed = reduced and net > 0 and untaxed > 0
     check(
         "Grand total",
         inv.total_amount,
-        subtotal + vat,
-        0 if reduced else MATH_TOLERANCE,
+        sign * (subtotal + (0 if gross_subtotal else vat) + extras),
+        tolerance,
     )
+    for payment in inv.payments or []:
+        if payment.amount is None:
+            errors.append("Missing payment amount. Review the tender.")
     math_check = "MIXED_VAT_VALID" if mixed else "VALID"
     if len(errors) > prior_errors or not inv.line_items or not issued:
         math_check = "INVALID"

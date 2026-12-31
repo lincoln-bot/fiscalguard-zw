@@ -46,7 +46,7 @@ def summary(rows, days):
         counts[label] += 1
         inv = row["extracted"]
         currency = inv["currency"]
-        if currency not in protected:
+        if currency not in protected or inv["vat_amount"] is None:
             continue
         day = (
             datetime.fromisoformat(row["created_at"] + "+00:00")
