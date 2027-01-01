@@ -176,3 +176,19 @@ def test_setup_failure_logs_only_setting_names(monkeypatch, caplog, tmp_path, au
         monkeypatch.setenv("FISCALGUARD_ACCOUNT_FILE", str(tmp_path / "missing"))
         assert client.post("/api/auth/login", headers=headers).status_code == 503
         assert "FISCALGUARD_ACCOUNT_FILE" in caplog.text
+
+
+def test_login_with_encoded_hosted_secrets(tmp_path, monkeypatch, auth):
+    import json
+    import os
+
+    monkeypatch.setenv("FISCALGUARD_DB", str(tmp_path / "login.db"))
+    headers = auth()
+    for name in ("FISCALGUARD_ACCOUNTS", "FISCALGUARD_DB_KEY"):
+        monkeypatch.setenv(name, name + "=" + json.dumps(os.environ[name]))
+    with TestClient(app) as client:
+        assert client.post("/api/auth/login", headers=headers).status_code == 200
+        monkeypatch.delenv("FISCALGUARD_DB_KEY")
+        response = client.post("/api/auth/login", headers=headers)
+        assert response.status_code == 503
+        assert "database key" in response.json()["detail"]

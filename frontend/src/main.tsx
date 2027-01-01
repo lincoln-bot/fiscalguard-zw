@@ -90,7 +90,7 @@ type Command = (typeof commands)[number];
 
 function currentPage(): Page {
   const hash = location.hash.slice(1);
-  return Object.hasOwn(pages, hash) ? (hash as Page) : "queue";
+  return Object.hasOwn(pages, hash) ? (hash as Page) : "overview";
 }
 
 function Jump({
@@ -198,7 +198,7 @@ function App() {
   const [notice, setNotice] = useState("");
   const [panel, showPanel] = useState<Panel>();
   const [unlocked, setUnlocked] = useState(false);
-  const [login, setLogin] = useState(true);
+  const [login, setLogin] = useState(false);
   const [person, setPerson] = useState<Person>();
   const pending = useRef<Panel | undefined>(undefined);
   function prompt() {
@@ -228,7 +228,8 @@ function App() {
     setKey("");
     setUnlocked(false);
     setPerson(undefined);
-    setLogin(true);
+    pending.current = undefined;
+    setLogin(false);
     setNotice("");
     setOutbox("");
     setJump(false);
@@ -331,29 +332,6 @@ function App() {
       setPanel(target);
   }
   const active = page === "exceptions" ? "queue" : page;
-  if (!unlocked)
-    return (
-      <main className="shell">
-        <h1>FiscalGuard ZW</h1>
-        {login ? (
-          <Access
-            close={() => setLogin(false)}
-            unlock={(user) => {
-              setPerson(user);
-              setUnlocked(true);
-              setLogin(false);
-              reload((v) => v + 1);
-              if (pending.current) showPanel(pending.current);
-              pending.current = undefined;
-            }}
-          />
-        ) : (
-          <button className="primary" onClick={prompt}>
-            Sign in
-          </button>
-        )}
-      </main>
-    );
   const problem = page === "audit" ? audit.error : error;
   return (
     <Admin.Provider value={{ unlocked, prompt, person }}>
@@ -399,10 +377,16 @@ function App() {
             <button onClick={() => setPanel("Sample invoices")}>
               Sample invoices
             </button>
-            <span>
-              {person?.name} · {person?.role}
-            </span>
-            <button onClick={lock}>Sign out</button>
+            {person ? (
+              <>
+                <span>
+                  {person.name} · {person.role}
+                </span>
+                <button onClick={lock}>Sign out</button>
+              </>
+            ) : (
+              <button onClick={prompt}>Sign in</button>
+            )}
           </div>
         </header>
         <main className="shell">
@@ -433,7 +417,11 @@ function App() {
               <button onClick={() => refresh()}>Retry</button>
             </div>
           )}
-          <AnimatePresence mode="wait" initial={false}>
+          <AnimatePresence
+            key={person?.workspace ?? "guest"}
+            mode="wait"
+            initial={false}
+          >
             <motion.div
               key={page}
               className="screen"
@@ -472,9 +460,17 @@ function App() {
                         <AuditLog entries={audit.data} period={period} />
                       )
                     : data && <Queue data={data} open={setPanel} page={page} />}
-                  {!problem && !(page === "audit" ? audit.data : data) && (
-                    <p role="status">Loading {pages[page]}…</p>
+                  {!unlocked && (
+                    <p>
+                      <button onClick={prompt}>Sign in</button> to view your
+                      workspace records.
+                    </p>
                   )}
+                  {unlocked &&
+                    !problem &&
+                    !(page === "audit" ? audit.data : data) && (
+                      <p role="status">Loading {pages[page]}…</p>
+                    )}
                 </section>
               )}
             </motion.div>
@@ -484,12 +480,15 @@ function App() {
           <div className="shell">
             <div className="connection">
               <i className={error ? "offline" : data ? "online" : ""} />
-              {error
-                ? "Connection failed"
-                : data
-                  ? "Workspace connected"
-                  : "Connecting…"}
+              {!unlocked
+                ? "Signed out"
+                : error
+                  ? "Connection failed"
+                  : data
+                    ? "Workspace connected"
+                    : "Connecting…"}
               <button
+                disabled={!unlocked}
                 aria-label="Refresh workspace"
                 title="Refresh workspace"
                 onClick={() => refresh()}
@@ -504,6 +503,28 @@ function App() {
             </button>
           </div>
         </footer>
+        {login && (
+          <Access
+            close={() => {
+              pending.current = undefined;
+              setLogin(false);
+            }}
+            unlock={(user) => {
+              setPerson(user);
+              setUnlocked(true);
+              setLogin(false);
+              reload((v) => v + 1);
+              if (pending.current) {
+                if (user.role === "viewer")
+                  setNotice(
+                    "Read-only account. Ask a reviewer to perform this action.",
+                  );
+                else showPanel(pending.current);
+              }
+              pending.current = undefined;
+            }}
+          />
+        )}
         {jump && <Jump close={() => setJump(false)} choose={choose} />}
         {panel && (
           <Dialog

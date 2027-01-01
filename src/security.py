@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -32,7 +33,13 @@ def secret_value(name):
     value = os.getenv(name)
     if value is None:
         return None
-    value = value.strip()
+    value = value.strip().removeprefix(name + "=").strip()
+    if value.startswith('"') and value.endswith('"'):
+        try:
+            return json.loads(value).strip()
+        except json.JSONDecodeError:
+            # Some hosts wrap raw JSON in literal, unescaped quotes.
+            pass
     if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
         value = value[1:-1].strip()
     return value
@@ -71,11 +78,11 @@ def authorize(request):
             "Sign in to access your workspace.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    problems = []
+    problems = {}
     try:
         accounts = registry()
     except (OSError, ValueError):
-        problems.append(
+        problems["account registry"] = (
             "invalid FISCALGUARD_ACCOUNTS"
             if os.getenv("FISCALGUARD_ACCOUNTS") is not None
             else "missing, unreadable or invalid account file (FISCALGUARD_ACCOUNT_FILE)"
@@ -83,12 +90,17 @@ def authorize(request):
     try:
         db_key()
     except ValueError:
-        problems.append("missing or invalid FISCALGUARD_DB_KEY")
+        problems["database key"] = "missing or invalid FISCALGUARD_DB_KEY"
     if problems:
         # Validation exceptions can contain secret input. Log only fixed labels.
-        logging.getLogger(__name__).error("Sign-in unavailable: %s", ", ".join(problems))
+        logging.getLogger(__name__).error(
+            "Sign-in unavailable: %s", ", ".join(problems.values())
+        )
         raise HTTPException(
-            503, "Server setup is incomplete. Ask the administrator to check the API logs."
+            503,
+            "Sign-in is unavailable. Ask the administrator to check "
+            + " and ".join("the " + setting for setting in problems)
+            + " on the API server.",
         )
     digest = hashlib.sha256(auth[7:].encode()).hexdigest()
     person = next((p for p in accounts if hmac.compare_digest(p.digest, digest)), None)
